@@ -1,0 +1,16 @@
+{
+  "app": "python infra/app.py",
+  "watch": {
+    "include": ["infra/**", "services/**"],
+    "exclude": ["**/__pycache__", "tests/**", "cdk.out/**"]
+  },
+  "context": {
+    "budgetForecastUsd": 5,
+    "budgetActualUsd": 15,
+    "watchdogMaxAgeHours": 6,
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/core:checkSecretUsage": true,
+    "@aws-cdk/aws-iam:minimizePolicies": true,
+    "@aws-cdk/core:enablePartitionLiterals": true
+  }
+}

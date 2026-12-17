@@ -1,0 +1,68 @@
+# Matchday in the Cloud
+
+**The idea in 5 lines**
+
+1. A football match is a data stream: about 3,400 events in 90 minutes.
+2. This project replays real Bundesliga matches (StatsBomb open data) as a live event stream on AWS.
+3. A fully serverless pipeline ingests, processes and stores every event and computes expected goals (xG) for each shot.
+4. A public fan page shows score, event feed and an xG race chart, updated live in under a second.
+5. It is a learning model inspired by *Bundesliga Match Facts powered by AWS*, not a copy: it asks how far serverless goes, and where it stops.
+
+## Architecture
+
+```
+Step Functions match clock + publisher Lambda
+        │  (partition key matchId)
+        ▼
+Kinesis Data Streams (1 shard, provisioned) ── Firehose ──► S3 archive ──► Athena
+        │
+        ▼
+processor Lambda ──► DynamoDB match state ◄── catch-up Lambda (late joiners)
+        │        └─► EventBridge "goal" events
+        ▼
+AppSync Events /matches/{matchId} ──► static fan page (S3 + CloudFront + WAF)
+```
+
+Two CDK stacks keep idle cost near zero:
+
+| Stack | Lifetime | What is in it |
+|---|---|---|
+| **CoreStack** | always on | Budget alerts, stack watchdog; later DynamoDB, AppSync, fan page. Nothing billed per hour. |
+| **MatchdayStack** | one replay session | Kinesis stream and match clock (from Phase 2). **Destroy after every session.** |
+
+## Status
+
+| Phase | Goal | Status |
+|---|---|---|
+| 0 | Setup and guardrails | in progress |
+| 1 | Generator and event format | |
+| 2 | Ingestion and the match clock | |
+| 3 | Processing and match state | |
+| 4 | The xG model | |
+| 5 | The live fan page | |
+| 6 | Limits, costs and lessons | |
+
+The full plan with "done when" checks is in [docs/plan.md](docs/plan.md).
+
+## Getting started
+
+Follow [docs/setup-guide.md](docs/setup-guide.md) step by step. Short version:
+
+```powershell
+py -3.13 -m venv .venv; .venv\Scripts\Activate.ps1
+make install
+make test
+make synth BUDGET_EMAIL=you@example.com
+make core-up BUDGET_EMAIL=you@example.com   # deploys CoreStack (needs AWS credentials)
+```
+
+> **Cost warning:** from Phase 2 on, MatchdayStack holds a Kinesis shard billed per hour.
+> Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails
+> you if it has been up for more than 6 hours.
+
+## Data and credits
+
+Match data: [Hudl StatsBomb open data](https://github.com/statsbomb/open-data). Thanks to StatsBomb for making it free.
+
+This is an independent learning project. It is not affiliated with, endorsed by or connected to the
+Bundesliga, DFL, any club, or AWS. No league or club logos are used.

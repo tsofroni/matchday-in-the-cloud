@@ -1,0 +1,54 @@
+# Matchday in the Cloud
+
+A serverless AWS pipeline that replays football matches as a live event stream,
+computes expected goals (xG) per shot, and pushes live match facts to a fan web page.
+It is a learning model inspired by Bundesliga Match Facts powered by AWS, not a copy of it.
+
+## Architecture (one line per hop)
+generator (Step Functions match clock + publisher Lambda) -> Kinesis (1 shard, partition key matchId)
+-> processor Lambda -> DynamoDB match state + EventBridge "goal" events + Firehose -> S3 archive
+-> AppSync Events channel /matches/{matchId} -> static fan page (S3 + CloudFront)
+Late joiners read current state from a catch-up Lambda function URL.
+
+## Repository layout
+- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on) and MatchdayStack (stream + match clock, deployed per session)
+- services/         Python 3.13 Lambda handlers, one folder per function, shared code in services/common/
+- generator/        Python package: StatsBomb converter, local replay CLI, synthetic match mode
+- model/            xG notebook, training script, exported xg_model.json
+- web/              static fan page, vanilla HTML/CSS/JS, no build step
+- tests/            pytest unit tests; tests/fixtures/ holds one small recorded match
+- docs/             architecture notes, decisions (docs/adr/), post drafts per phase
+
+## Commands
+Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets need BUDGET_EMAIL=<address>
+(passed as CDK context budgetEmail, never hard-coded); set AWS_PROFILE for anything that talks to AWS.
+- make install         install Python dependencies into the active environment
+- make lint            ruff check + ruff format --check
+- make test            run pytest (Lambdas, generator, CDK assertions)
+- make diff            cdk diff all stacks (show this before any deploy)
+- make synth           cdk synth all stacks
+- make core-up         deploy CoreStack
+- make matchday-up     deploy MatchdayStack
+- make matchday-down   destroy MatchdayStack (run after every session)
+- make replay MATCH=<id> SPEED=10   start a replay in the cloud
+- python -m generator replay --match <id> --speed 60   local replay, no AWS
+
+## Rules
+- Region eu-central-1. Every resource gets the tag project=matchday (set once on the CDK app).
+- Cost first: nothing that bills per hour goes in CoreStack. No VPC, no NAT gateway.
+  Kinesis is provisioned with 1 shard and lives only in MatchdayStack. Never use Kinesis on-demand mode.
+- Every Lambda: Powertools for AWS Lambda (Logger, Tracer, Metrics), 7-day log retention,
+  explicit timeout and memory, least-privilege IAM via CDK grant methods (no wildcard actions).
+- Stream processing must be idempotent (key on eventId) and use partial batch failure reporting.
+- All downstream code depends only on the event envelope in services/common/envelope.py. Change it only on purpose, with a test.
+- Never commit AWS credentials, account IDs or the StatsBomb raw data dump. Cache raw data under data/ (git-ignored).
+- Credit StatsBomb as data source in the README and on the fan page. No Bundesliga or club logos.
+- Before saying a task is done: make test and make synth pass. For infra changes, show the cdk diff summary.
+- Keep changes small: one phase at a time, one pull request per milestone.
+- Python everywhere (CDK, Lambdas, generator, model). The only exception is the small vanilla JS fan page in web/.
+- Default replay: Bayer Leverkusen 3-0 FC Bayern, February 2024 (StatsBomb competition_id 9, season_id 281); second match: FC Bayern 2-2 Leverkusen, September 2023.
+- The fan page is public: CloudFront on the flat-rate Free plan with a WAF rate-based rule; catch-up function URL behind the same distribution; AppSync API key is subscribe-only with short expiry, publishing uses IAM.
+- At the end of each session, add two exam-style questions about the decisions made to docs/exam-notes.md, and save screenshots and numbers for later posts to docs/posts/.
+
+## Current phase
+Phase 0 (update this line as you progress; see docs/plan.md for phase goals and "done when" checks)

@@ -1,0 +1,42 @@
+# Phase 0 post notes – Kick-off
+
+**Post angle:** "I'm rebuilding matchday in the cloud, in public. Here's the plan and the honest gap to the
+real thing."
+
+## Story beats
+
+1. Why: AWS Community Builder (Serverless) + football. Bundesliga Match Facts powered by AWS is a
+   well-known real-time ML system – how far can a fully serverless design get?
+2. The honest gap to the real thing:
+   - Real system: optical tracking data (> 3.6 million events per match), Amazon MSK, one stateful Fargate
+     container per statistic and game, SageMaker models; Lambda only at the edges.
+   - This project: open event data (~3,400 events per match, Hudl StatsBomb), Kinesis, Lambda, DynamoDB,
+     AppSync Events. It proves the pattern, not the scale.
+3. The plan: 7 phases, each with a demo (see docs/plan.md). Default replay: Leverkusen 3-0 FC Bayern
+   (February 2024).
+4. Guardrails first: two stacks (always-on core vs per-session stream), budget alerts with credits
+   excluded, the stack watchdog, one cost allocation tag. See ADR 0001.
+5. Tooling: CDK v2 in Python, Powertools for AWS Lambda, pytest with CDK assertions and moto, GitHub
+   Actions running lint, tests and synth on every PR.
+
+## Numbers to collect
+
+- [ ] CoreStack resource count and deploy time (from `make core-up` output)
+- [ ] Idle cost of CoreStack after one week (Cost Explorer, tag `project=matchday`)
+- [ ] CI run duration
+- [ ] Test count (Phase 0: 24 tests)
+
+## Screenshots to collect
+
+- [ ] `make diff` output for CoreStack
+- [ ] CloudFormation console with CDKToolkit and CoreStack
+- [ ] Budget `matchday-monthly` with the two alerts
+- [ ] Budget alert email (address hidden)
+- [ ] Watchdog test email
+- [ ] Green GitHub Actions run
+
+## Lessons learned (fill in while working)
+
+- Credits hide spend: a budget that includes credits never alerts while they last.
+- `CfnBudget` is not reached by `Tags.of(app)`; tag it explicitly via `resource_tags`.
+- CDK CLI 2.1151 no longer accepts `--all` on `cdk synth`; synth and diff cover all stacks by default.

@@ -1,0 +1,27 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# CDK
+cdk.out/
+# cdk.context.json caches lookups and can contain account IDs: keep it local
+cdk.context.json
+
+# Raw StatsBomb data and other local caches (never commit the data dump)
+data/
+
+# Secrets and local settings
+.env
+.env.*
+*.pem
+.claude/settings.local.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

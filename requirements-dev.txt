@@ -1,0 +1,7 @@
+# Local development and CI. Lambda runtime dependencies (Powertools) come from the
+# AWS-managed Powertools layer in the cloud; they are installed here only for tests.
+pytest==9.2.0
+ruff==0.17.7
+moto[cloudformation,sns]==5.2.7
+boto3==1.45.2
+aws-lambda-powertools[tracer]==3.42.1

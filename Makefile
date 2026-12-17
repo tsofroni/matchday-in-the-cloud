@@ -1,0 +1,76 @@
+# Matchday in the Cloud - developer commands.
+# Run inside the activated virtualenv (.venv). Works with GNU make on Windows
+# (cmd or sh) and on Linux CI: recipes avoid shell-specific syntax on purpose.
+
+PYTHON ?= python
+CDK_VERSION ?= 2.1151.0
+CDK := npx --yes aws-cdk@$(CDK_VERSION)
+CDK_CONTEXT = -c budgetEmail=$(BUDGET_EMAIL)
+
+# Guard for every target that synthesizes the CDK app.
+require-email = $(if $(BUDGET_EMAIL),,$(error BUDGET_EMAIL is not set. Example: make $@ BUDGET_EMAIL=you@example.com))
+
+# Guard for every target that calls AWS: never fall back to the default profile (another account),
+# and print the target account so it is visible before anything is created.
+require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerShell: $$env:AWS_PROFILE = "matchday"))
+show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
+
+.PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
+
+help:
+	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
+	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
+
+install:
+	$(PYTHON) -m pip install --upgrade pip
+	$(PYTHON) -m pip install -r requirements.txt -r requirements-dev.txt
+
+lint:
+	$(PYTHON) -m ruff check .
+	$(PYTHON) -m ruff format --check .
+
+format:
+	$(PYTHON) -m ruff format .
+	$(PYTHON) -m ruff check --fix .
+
+test:
+	$(PYTHON) -m pytest
+
+synth:
+	$(require-email)
+	$(CDK) synth $(CDK_CONTEXT)
+
+diff:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) diff $(CDK_CONTEXT)
+
+# Bootstraps the environment the app targets (account of the active credentials, eu-central-1).
+# The CLI synthesizes the app first, so it needs the venv and BUDGET_EMAIL like the other targets.
+bootstrap:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) bootstrap $(CDK_CONTEXT)
+
+core-up:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) deploy CoreStack $(CDK_CONTEXT)
+
+matchday-up:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) deploy MatchdayStack $(CDK_CONTEXT)
+
+matchday-down:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) destroy MatchdayStack --force $(CDK_CONTEXT)
+
+replay:
+	@echo make replay is available from Phase 2, once the Kinesis stream and match clock exist.
