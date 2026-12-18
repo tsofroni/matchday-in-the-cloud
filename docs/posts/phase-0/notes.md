@@ -40,3 +40,8 @@ real thing."
 - Credits hide spend: a budget that includes credits never alerts while they last.
 - `CfnBudget` is not reached by `Tags.of(app)`; tag it explicitly via `resource_tags`.
 - CDK CLI 2.1151 no longer accepts `--all` on `cdk synth`; synth and diff cover all stacks by default.
+- `cdk bootstrap` run inside the project folder still synthesizes the app first, so it needs the venv
+  and all required context (`budgetEmail`). Hence `make bootstrap` instead of a raw `npx` command.
+- Without `AWS_PROFILE` set, the CLI silently falls back to the `default` profile. The first bootstrap
+  landed in the wrong account and had to be cleaned up (stack, then the retained S3 bucket). The make
+  targets that call AWS now refuse to run without `AWS_PROFILE` and print the target account first.
