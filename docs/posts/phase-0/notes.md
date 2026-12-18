@@ -23,8 +23,8 @@ real thing."
 
 - [ ] CoreStack resource count and deploy time (from `make core-up` output)
 - [ ] Idle cost of CoreStack after one week (Cost Explorer, tag `project=matchday`)
-- [ ] CI run duration
-- [ ] Test count (Phase 0: 24 tests)
+- [x] CI run duration: 1m 29s total, test-and-synth job 1m 5s (first run, 2026-12-17)
+- [x] Test count: 24 tests (Phase 0)
 
 ## Screenshots to collect
 
@@ -33,7 +33,7 @@ real thing."
 - [ ] Budget `matchday-monthly` with the two alerts
 - [ ] Budget alert email (address hidden)
 - [ ] Watchdog test email
-- [ ] Green GitHub Actions run
+- [x] Green GitHub Actions run: [successful-ci.png](successful-ci.png)
 
 ## Lessons learned (fill in while working)
 
