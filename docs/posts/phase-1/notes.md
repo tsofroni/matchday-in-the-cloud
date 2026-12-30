@@ -78,8 +78,14 @@ Synthetic matches (40 seeds): 3,179–3,690 events, 3,393 on average, 3.3 goals 
 Tests: 99 passing after Phase 1 (24 after Phase 0).
 
 - [x] Measured 60x replay: 98.5 s wall clock for 4,159 events (Python start-up included), FT 3-0 matches the official result
-- [ ] Screenshot or screen recording of the 60x replay (`docs/posts/phase-1/replay-60x.png`)
-- [ ] Screenshot of `python -m generator stats --match 3895232`
+- [x] Replay detail around 22:00–24:17, the Leverkusen pressure spell before the break (Tella, Wirtz, Tah and Andrich shots in under two minutes): [whole_match(detail).png](<whole_match(detail).png>)
+- [x] `python -m generator stats --match 3895232` output (prompt path blurred): [match_stats.png](match_stats.png)
+
+## Screenshots
+
+![Stats for Leverkusen 3-0 Bayern](match_stats.png)
+
+![Replay detail, 22:00 to 24:17](<whole_match(detail).png>)
 
 ## Lessons learned
 
