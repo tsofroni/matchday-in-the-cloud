@@ -15,10 +15,12 @@ require-email = $(if $(BUDGET_EMAIL),,$(error BUDGET_EMAIL is not set. Example: 
 require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerShell: $$env:AWS_PROFILE = "matchday"))
 show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
 
-.PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
+.PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
+	convert replay-local
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
+	@echo Local, no AWS: convert MATCH=3895232, replay-local MATCH=3895232 SPEED=60, MATCH=synthetic
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
 install:
@@ -71,6 +73,18 @@ matchday-down:
 	$(require-profile)
 	$(show-account)
 	$(CDK) destroy MatchdayStack --force $(CDK_CONTEXT)
+
+# Local generator (Phase 1, no AWS). MATCH=synthetic generates a random match instead.
+MATCH ?= 3895232
+SPEED ?= 60
+SEED ?= 7
+REPLAY_SOURCE = $(if $(filter synthetic,$(MATCH)),--synthetic --seed $(SEED),--match $(MATCH))
+
+convert:
+	$(PYTHON) -m generator convert --match $(MATCH)
+
+replay-local:
+	$(PYTHON) -m generator replay $(REPLAY_SOURCE) --speed $(SPEED)
 
 replay:
 	@echo make replay is available from Phase 2, once the Kinesis stream and match clock exist.
