@@ -1,4 +1,4 @@
-# Setup Guide (Phase 0)
+# Setup Guide
 
 Step-by-step instructions to get Matchday in the Cloud running on your own AWS account.
 
@@ -18,7 +18,8 @@ What Phase 0 deploys (CoreStack, all near-zero cost, nothing billed per hour):
 | Lambda `matchday-stack-watchdog` + hourly EventBridge rule | Emails you if MatchdayStack is left running > 6 h | Free tier (720 runs/month) |
 | CloudWatch log group (7-day retention) | Watchdog logs | Cents at most |
 
-MatchdayStack stays empty until Phase 2. Do not deploy it now.
+MatchdayStack holds the only resource billed per hour (the Kinesis stream, from Phase 2). Deploy it
+only for a replay session, as described in [Phase 2](#phase-2--the-match-clock-in-the-cloud).
 
 ---
 
@@ -261,10 +262,13 @@ milestone.
 - **After every session from Phase 2 on:** `make matchday-down BUDGET_EMAIL=you@example.com`.
   The watchdog emails you if MatchdayStack is still up after 6 hours.
 - **Check the stacks:** `aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE`.
-- **Remove everything** (end of the project):
+- **Remove everything** (end of the project). The match bucket must be empty before CoreStack can be
+  deleted:
 
   ```powershell
   make matchday-down BUDGET_EMAIL=you@example.com
+  $bucket = aws cloudformation describe-stacks --stack-name CoreStack --query "Stacks[0].Outputs[?OutputKey=='MatchBucketName'].OutputValue" --output text
+  aws s3 rm "s3://$bucket" --recursive
   npx --yes aws-cdk@2.1151.0 destroy CoreStack -c budgetEmail=you@example.com
   ```
 
@@ -302,6 +306,186 @@ active (`.venv\Scripts\Activate.ps1`); no AWS profile or `BUDGET_EMAIL` is neede
 
 ---
 
+## Phase 2 — The match clock in the cloud
+
+Phase 2 replays a match into a Kinesis stream: a Step Functions workflow (the match clock) calls the
+publisher Lambda once per match minute and waits `60 / speed` seconds in between. The work is split in
+two parts so you can do the free part today and the billed part on another day.
+
+### What gets billed, and what does not
+
+| Resource | Stack | Billed when | Cost for this project |
+|---|---|---|---|
+| S3 bucket for match files | CoreStack | per GB stored and per request | ~1 MB per match: effectively $0 |
+| Lambda `matchday-publisher` | CoreStack | only when invoked | 98 calls per replay, inside the always-free tier (1M requests a month): $0 |
+| Step Functions `matchday-match-clock` (Standard) | CoreStack | per state transition, only while running | ~300 per replay; 4,000 a month are free (~13 replays), then $0.025 per 1,000 |
+| CloudWatch log groups (7 days) and X-Ray traces | CoreStack | per GB of logs, per trace | a few KB per replay, inside the free tier: $0 |
+| **Kinesis stream `matchday-events`** (1 shard, provisioned) | **MatchdayStack** | **every hour it exists, with or without traffic** | **$0.018 per hour ≈ $0.43 a day ≈ $13 a month if forgotten**, plus $0.0175 per million records (a match: $0.00007) |
+
+Prices: AWS price list for eu-central-1, December 2026. Everything in CoreStack costs nothing while
+nobody runs a replay, so it stays deployed. **The only thing that bills by the hour is the Kinesis
+stream in MatchdayStack.** A one-hour session with one replay costs about $0.02.
+
+| Part | What you do | Billed? | Time |
+|---|---|---|---|
+| **A** (today) | Update CoreStack (bucket, publisher, match clock), upload the match | No | ~20 min |
+| **B** (another day) | Deploy MatchdayStack, replay at 10x, watch the stream, screenshots, **tear down** | Yes, ~$0.02 | ~45 min |
+
+---
+
+### Part A — Deploy the free part (CoreStack update, no hourly cost)
+
+1. **Get the Phase 2 code.** After the Phase 2 pull request is merged:
+
+   ```powershell
+   git switch main
+   git pull
+   .venv\Scripts\Activate.ps1
+   make install
+   make test
+   ```
+
+   (To try it before merging: `git fetch` and `git switch phase-2-match-clock` instead.)
+
+2. **Sign in and select the profile** (sessions expire after about 12 hours):
+
+   ```powershell
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   ```
+
+3. **Review the diff.** `make diff` shows both stacks; only CoreStack gets deployed in this part.
+
+   ```powershell
+   make diff BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected for **CoreStack** (additions only, nothing deleted or replaced):
+
+   - `AWS::S3::Bucket` (MatchBucket) and `AWS::S3::BucketPolicy` (deny non-TLS access)
+   - `AWS::Lambda::Function` (Publisher), its `AWS::IAM::Role` and `AWS::IAM::Policy`:
+     `s3:GetObject` on `matches/*` and `kinesis:PutRecords` on `stream/matchday-events` only, plus X-Ray
+   - `AWS::StepFunctions::StateMachine` (MatchClock), its role and policy (`lambda:InvokeFunction` on
+     the publisher, X-Ray, log delivery)
+   - two `AWS::Logs::LogGroup` with 7-day retention
+   - a code update of the watchdog Lambda (its package now contains the new `services/` files)
+
+   Expected for **MatchdayStack**: a new `AWS::Kinesis::Stream`. **Do not deploy it today.**
+
+4. **Deploy CoreStack only:**
+
+   ```powershell
+   make core-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Answer `y` to the IAM question. New outputs: `MatchBucketName`, `PublisherFunctionName` and
+   `MatchClockArn`.
+
+5. **Check in the console** (region Frankfurt):
+   - **Step Functions → State machines → `matchday-match-clock`**: the graph shows
+     *Publish minute → Final whistle? → Wait one match minute*, looping back. 📸 Screenshot the graph.
+   - **Lambda → `matchday-publisher`**: runtime Python 3.13, arm64, the Powertools layer attached.
+   - **S3**: a bucket whose name starts with `corestack-matchbucket`, empty for now.
+   - **Kinesis → Data streams**: **empty**. If a stream exists, something went wrong: run
+     `make matchday-down BUDGET_EMAIL=you@example.com`.
+
+6. **Upload the default match** (free; only needs CoreStack):
+
+   ```powershell
+   make upload MATCH=3895232
+   ```
+
+   Expected: `Uploaded 4159 events of Bayer Leverkusen vs Bayern Munich to s3://.../matches/3895232.json`.
+   Optional: `make upload MATCH=3895074` for the 2-2 in Munich, `make upload MATCH=synthetic` for a
+   synthetic match.
+
+Part A is done. Nothing billed by the hour is running: you can stop here for today.
+
+---
+
+### Part B — Replay into Kinesis (billed, about 45 minutes, tear down at the end)
+
+Plan one sitting for this part and **run the teardown (step 6) before you close the laptop**. The
+stream bills from the moment step 2 finishes until step 6 finishes.
+
+1. **Start of the session:**
+
+   ```powershell
+   git pull
+   .venv\Scripts\Activate.ps1
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   ```
+
+2. **Deploy the stream. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+   The diff before the prompt must show exactly one resource, `AWS::Kinesis::Stream`. It takes about a
+   minute. Outputs: `StreamName = matchday-events` and `StreamArn`.
+
+3. **Terminal 2: start the consumer first**, so it sees the match from kick-off:
+
+   ```powershell
+   .venv\Scripts\Activate.ps1
+   $env:AWS_PROFILE = "matchday"
+   make tail MATCH=3895232
+   ```
+
+   It prints `Tailing matchday-events (Ctrl+C to stop)...` and waits.
+
+4. **Terminal 1: start the replay at 10x:**
+
+   ```powershell
+   make replay MATCH=3895232
+   ```
+
+   (`SPEED=10` is the default for cloud replays; `make replay MATCH=3895232 SPEED=60` takes about
+   2 minutes.) It uploads the match again, checks that the stream is active, starts the match clock
+   and prints the console link of the execution.
+
+5. **Watch the match (about 10 minutes):**
+   - Terminal 2 prints the events in bursts every 6 seconds, one burst per match minute, with the score
+     on every goal. A few seconds after the final whistle it stops and prints a summary such as
+     `Received 4159 events, in order, 0 duplicates, 0 unreadable. Score: Bayer Leverkusen 3, Bayern Munich 0.
+     Put-to-stream lag: p50 ... ms`.
+   - **Step Functions → `matchday-match-clock` → the running execution → Graph view**: the highlighted
+     state moves between *Publish minute* and *Wait one match minute*.
+     📸 **Screenshot the graph mid-match** (the Phase 2 post picture), plus the tail output.
+   - When the execution shows **Succeeded**, open its **Output**: `publishedTotal` is `4159` and `done`
+     is `true`. 📸 Screenshot it.
+   - Optional: **Kinesis → `matchday-events` → Monitoring** shows *Incoming records*; **CloudWatch →
+     Metrics → Matchday** shows `EventsPublished`.
+
+   The "done when" check passes when the replay took about 10 minutes and the tail reports 4,159
+   events in order. Save the numbers (duration, lag p50/p95) in `docs/posts/phase-2/notes.md`.
+
+6. **Tear down. ⏱ Billing stops here.** Do this right after the replay, never "later":
+
+   ```powershell
+   make matchday-down BUDGET_EMAIL=you@example.com
+   aws kinesis list-streams --region eu-central-1
+   ```
+
+   The list must be empty (`"StreamNames": []`). CoreStack stays deployed: it costs nothing while idle.
+
+#### When to tear down
+
+- **Always at the end of the session**, as soon as the replays and screenshots are done.
+- **Before a break of more than an hour.** Deploying the stream again takes a minute.
+- **If something goes wrong mid-replay**, stop the execution first (Step Functions console → the
+  execution → **Stop execution**), then run `make matchday-down`. If you destroy the stream while a
+  replay is running, the next publisher call fails and the execution stops by itself: nothing keeps
+  billing.
+- **Safety net:** the watchdog emails you if MatchdayStack is still up after 6 hours. Treat that email
+  as "run `make matchday-down` now".
+
+📸 Before closing: the tail summary and the graph screenshot go to `docs/posts/phase-2/`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -315,4 +499,10 @@ active (`.venv\Scripts\Activate.ps1`); no AWS profile or `BUDGET_EMAIL` is neede
 | Deploy fails on the Powertools layer parameter | Check the region is `eu-central-1`; the public parameter `/aws/service/powertools/python/arm64/python3.13/latest` must resolve |
 | `UnicodeEncodeError` printing player names | Use `python -m generator` (it switches the console to UTF-8); for your own scripts set `$env:PYTHONIOENCODING = "utf-8"` |
 | `urlopen error` on the first replay | No internet access to raw.githubusercontent.com; the download is cached in `data/raw/` after one success |
+| `Stream matchday-events not found: deploy it with make matchday-up` | MatchdayStack is not deployed (Part B, step 2) |
+| `CoreStack has no output MatchBucketName` | CoreStack is from Phase 0: run Part A, step 4 (`make core-up`) |
+| Execution fails in *Publish minute* with `NoSuchKey` | The match is not in the bucket: `make upload MATCH=<id>`, or use `make replay`, which uploads first |
+| Execution fails with `ResourceNotFoundException` | The stream was deleted during the replay; deploy it again with `make matchday-up` |
+| `make tail` shows nothing | It only shows new records: start it before `make replay`, or read the last 24 h with `python -m generator tail --match 3895232 --from-start` |
+| `make tail` reports `OUT OF ORDER` | Records were retried after throttling (see ADR 0003); note the count for the post |
 | No watchdog email | Subscription not confirmed (Step 6) or check the spam folder |

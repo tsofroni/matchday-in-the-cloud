@@ -1,10 +1,14 @@
-"""Command line: python -m generator {matches,convert,stats,replay}.
+"""Command line: python -m generator {matches,convert,stats,replay,upload,cloud-replay,tail}.
 
-Examples:
+Examples (local, no AWS):
   python -m generator matches
   python -m generator replay --match 3895232 --speed 60
   python -m generator replay --synthetic --seed 7 --speed 0 --only Shot
   python -m generator replay --match 3895232 --speed 0 --jsonl > match.jsonl
+In the cloud (Phase 2, needs AWS_PROFILE):
+  python -m generator upload --match 3895232          CoreStack only, free
+  python -m generator cloud-replay --match 3895232 --speed 10   needs MatchdayStack
+  python -m generator tail --match 3895232            second terminal, prints the stream
 """
 
 from __future__ import annotations
@@ -98,6 +102,76 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return 0 if result.score_matches else 1
 
 
+def _load_source(args: argparse.Namespace) -> Match:
+    if getattr(args, "synthetic", False):
+        return synthetic_match(args.seed)
+    return load_or_convert(args.match)
+
+
+def cmd_upload(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    match = _load_source(args)
+    bucket = cloud.core_outputs(cloud.client("cloudformation"))["MatchBucketName"]
+    key = cloud.upload_match(cloud.client("s3"), bucket, match)
+    print(
+        f"Uploaded {len(match.events)} events of {match.home} vs {match.away} to s3://{bucket}/{key}"
+    )
+    return 0
+
+
+def cmd_cloud_replay(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    match = _load_source(args)
+    match_id = match.header["matchId"]
+    outputs = cloud.core_outputs(cloud.client("cloudformation"))
+    cloud.ensure_stream_active(cloud.client("kinesis"))
+    if not args.no_upload:
+        cloud.upload_match(cloud.client("s3"), outputs["MatchBucketName"], match)
+    arn = cloud.start_replay(
+        cloud.client("stepfunctions"), outputs["MatchClockArn"], match_id, args.speed
+    )
+    minutes = match_duration(match.events) / 60
+    print(f"Match clock started: {match.home} vs {match.away} at {args.speed}x")
+    print(f"About {minutes / args.speed:.0f} minutes of wall clock time.")
+    print(f"Watch it in a second terminal: make tail MATCH={match_id}")
+    print(f"Execution: {cloud.console_url(arn)}")
+    return 0
+
+
+def cmd_tail(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    kinesis = cloud.client("kinesis")
+    cloud.ensure_stream_active(kinesis)
+    print(f"Tailing {cloud.STREAM_NAME} (Ctrl+C to stop)...", file=sys.stderr)
+    result = cloud.tail(
+        kinesis, match_id=args.match, from_start=args.from_start, idle_exit=args.idle_exit
+    )
+    order = "in order" if result.in_order else f"{result.out_of_order} OUT OF ORDER"
+    print(
+        f"Received {result.received} events, {order}, {result.duplicates} duplicates, "
+        f"{result.skipped} unreadable. Score: {result.score_line() or 'n/a'}. "
+        f"Put-to-stream lag: {result.lag_line()}.",
+        file=sys.stderr,
+    )
+    return 0 if result.in_order else 1
+
+
+def _cloud_errors(func):
+    def wrapper(args: argparse.Namespace) -> int:
+        from generator.cloud import CloudError
+
+        try:
+            return func(args)
+        except CloudError as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 2
+
+    return wrapper
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m generator",
@@ -146,6 +220,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     play.add_argument("--only", help="comma-separated event types to print, e.g. Shot,Substitution")
     play.set_defaults(func=cmd_replay)
+
+    def add_cloud_source(command: argparse.ArgumentParser) -> None:
+        group = command.add_mutually_exclusive_group()
+        group.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
+        group.add_argument("--synthetic", action="store_true", help="use a synthetic match")
+        command.add_argument("--seed", type=int, default=7, help="seed for --synthetic")
+
+    upload = sub.add_parser("upload", help="upload a converted match to the match bucket (AWS)")
+    add_cloud_source(upload)
+    upload.set_defaults(func=_cloud_errors(cmd_upload))
+
+    cloud_replay = sub.add_parser(
+        "cloud-replay", help="upload a match and start the Step Functions match clock (AWS)"
+    )
+    add_cloud_source(cloud_replay)
+    cloud_replay.add_argument(
+        "--speed", type=int, default=10, choices=range(1, 61), metavar="1-60", help="default 10"
+    )
+    cloud_replay.add_argument(
+        "--no-upload", action="store_true", help="the match is already in the bucket"
+    )
+    cloud_replay.set_defaults(func=_cloud_errors(cmd_cloud_replay))
+
+    tail = sub.add_parser("tail", help="print events from the Kinesis stream as they arrive (AWS)")
+    tail.add_argument("--match", help="only this match id (default: every match on the stream)")
+    tail.add_argument(
+        "--from-start", action="store_true", help="read the last 24 h of the stream, not only new"
+    )
+    tail.add_argument(
+        "--idle-exit",
+        type=float,
+        default=20.0,
+        help="seconds without records after the final whistle before stopping (default 20)",
+    )
+    tail.set_defaults(func=_cloud_errors(cmd_tail))
     return parser
 
 

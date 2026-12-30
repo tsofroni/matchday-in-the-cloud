@@ -11,7 +11,7 @@ generator (Step Functions match clock + publisher Lambda) -> Kinesis (1 shard, p
 Late joiners read current state from a catch-up Lambda function URL.
 
 ## Repository layout
-- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on) and MatchdayStack (stream + match clock, deployed per session)
+- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock) and MatchdayStack (only the Kinesis stream, deployed per session)
 - services/         Python 3.13 Lambda handlers, one folder per function, shared code in services/common/
 - generator/        Python package: StatsBomb converter, local replay CLI, synthetic match mode
 - model/            xG notebook, training script, exported xg_model.json
@@ -30,7 +30,9 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make core-up         deploy CoreStack
 - make matchday-up     deploy MatchdayStack
 - make matchday-down   destroy MatchdayStack (run after every session)
-- make replay MATCH=<id> SPEED=10   start a replay in the cloud
+- make upload MATCH=<id>   upload a converted match to the match bucket (CoreStack only, free)
+- make replay MATCH=<id> SPEED=10   upload + start the Step Functions match clock (needs MatchdayStack)
+- make tail MATCH=<id>     print the Kinesis stream and check the order by seq
 - python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
 - python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting
 - python -m generator matches | convert --match <id> | stats --match <id>   list, convert to data/converted/, numbers
@@ -40,6 +42,8 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - Region eu-central-1. Every resource gets the tag project=matchday (set once on the CDK app).
 - Cost first: nothing that bills per hour goes in CoreStack. No VPC, no NAT gateway.
   Kinesis is provisioned with 1 shard and lives only in MatchdayStack. Never use Kinesis on-demand mode.
+  MatchdayStack holds only what bills per hour; CoreStack code refers to the stream by its fixed name
+  (matchday-events), never by a cross-stack reference (ADR 0003).
 - Every Lambda: Powertools for AWS Lambda (Logger, Tracer, Metrics), 7-day log retention,
   explicit timeout and memory, least-privilege IAM via CDK grant methods (no wildcard actions).
 - Stream processing must be idempotent (key on eventId) and use partial batch failure reporting.

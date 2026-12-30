@@ -27,8 +27,8 @@ Two CDK stacks keep idle cost near zero:
 
 | Stack | Lifetime | What is in it |
 |---|---|---|
-| **CoreStack** | always on | Budget alerts, stack watchdog; later DynamoDB, AppSync, fan page. Nothing billed per hour. |
-| **MatchdayStack** | one replay session | Kinesis stream and match clock (from Phase 2). **Destroy after every session.** |
+| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock; later DynamoDB, AppSync, fan page. Nothing billed per hour. |
+| **MatchdayStack** | one replay session | Only the 1-shard Kinesis stream ($0.018 per hour). **Destroy after every session.** |
 
 ## Status
 
@@ -36,7 +36,7 @@ Two CDK stacks keep idle cost near zero:
 |---|---|---|
 | 0 | Setup and guardrails | ✅ done (CoreStack deployed, alerts tested) |
 | 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
-| 2 | Ingestion and the match clock | next |
+| 2 | Ingestion and the match clock | 🚧 built, cloud replay pending ([ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
 | 3 | Processing and match state | |
 | 4 | The xG model | |
 | 5 | The live fan page | |
@@ -69,7 +69,17 @@ The first run downloads the match from StatsBomb open data into `data/` (git-ign
 converted to the [event envelope](services/common/envelope.py); see
 [ADR 0002](docs/adr/0002-event-envelope.md).
 
-> **Cost warning:** from Phase 2 on, MatchdayStack holds a Kinesis shard billed per hour.
+### Replay a match in the cloud (Phase 2)
+
+```powershell
+make upload MATCH=3895232                          # free: needs CoreStack only
+make matchday-up BUDGET_EMAIL=you@example.com      # the Kinesis stream: billing starts
+make tail MATCH=3895232                            # terminal 2: prints the stream, checks the order
+make replay MATCH=3895232                          # terminal 1: match clock at 10x, about 10 minutes
+make matchday-down BUDGET_EMAIL=you@example.com    # billing stops
+```
+
+> **Cost warning:** MatchdayStack holds a Kinesis shard billed per hour ($0.018, even when idle).
 > Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails
 > you if it has been up for more than 6 hours.
 
