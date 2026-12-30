@@ -51,4 +51,4 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - At the end of each session, add two exam-style questions about the decisions made to docs/exam-notes.md, and save screenshots and numbers for later posts to docs/posts/.
 
 ## Current phase
-Phase 0 (update this line as you progress; see docs/plan.md for phase goals and "done when" checks)
+Phase 1 – generator and event format. Phase 0 done on 2026-12-17. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)

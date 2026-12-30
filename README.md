@@ -34,8 +34,8 @@ Two CDK stacks keep idle cost near zero:
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0 | Setup and guardrails | in progress |
-| 1 | Generator and event format | |
+| 0 | Setup and guardrails | ✅ done (CoreStack deployed, alerts tested) |
+| 1 | Generator and event format | next |
 | 2 | Ingestion and the match clock | |
 | 3 | Processing and match state | |
 | 4 | The xG model | |
