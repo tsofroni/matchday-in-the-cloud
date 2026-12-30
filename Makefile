@@ -16,11 +16,12 @@ require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerS
 show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
-	convert replay-local
+	convert replay-local upload tail
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
 	@echo Local, no AWS: convert MATCH=3895232, replay-local MATCH=3895232 SPEED=60, MATCH=synthetic
+	@echo Cloud, AWS_PROFILE: upload MATCH=3895232 - replay MATCH=3895232 SPEED=10 - tail MATCH=3895232
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
 install:
@@ -77,6 +78,7 @@ matchday-down:
 # Local generator (Phase 1, no AWS). MATCH=synthetic generates a random match instead.
 MATCH ?= 3895232
 SPEED ?= 60
+CLOUD_SPEED = $(if $(filter command line,$(origin SPEED)),$(SPEED),10)
 SEED ?= 7
 REPLAY_SOURCE = $(if $(filter synthetic,$(MATCH)),--synthetic --seed $(SEED),--match $(MATCH))
 
@@ -86,5 +88,18 @@ convert:
 replay-local:
 	$(PYTHON) -m generator replay $(REPLAY_SOURCE) --speed $(SPEED)
 
+# Cloud replay (Phase 2). upload needs CoreStack only (free); replay and tail also need the
+# Kinesis stream from MatchdayStack (billed per hour). Cloud replays default to 10x.
+upload:
+	$(require-profile)
+	$(show-account)
+	$(PYTHON) -m generator upload $(REPLAY_SOURCE)
+
 replay:
-	@echo make replay is available from Phase 2, once the Kinesis stream and match clock exist.
+	$(require-profile)
+	$(show-account)
+	$(PYTHON) -m generator cloud-replay $(REPLAY_SOURCE) --speed $(CLOUD_SPEED)
+
+tail:
+	$(require-profile)
+	$(PYTHON) -m generator tail $(if $(filter synthetic,$(MATCH)),--match synthetic-$(SEED),--match $(MATCH))
