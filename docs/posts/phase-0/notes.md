@@ -30,7 +30,7 @@ real thing."
 
 - [x] `make diff` output for CoreStack: [make-diff.png](make-diff.png)
 - [ ] CloudFormation console with CDKToolkit and CoreStack
-- [ ] Budget `matchday-monthly` with the two alerts
+- [x] Budget `matchday-monthly` with the two alerts: [budgets.png](budgets.png)
 - [ ] Budget alert email (address hidden)
 - [x] Watchdog test email: [alert-email.png](alert-email.png)
 - [x] Green GitHub Actions run: [successful-ci.png](successful-ci.png)
