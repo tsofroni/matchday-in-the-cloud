@@ -31,7 +31,10 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make matchday-up     deploy MatchdayStack
 - make matchday-down   destroy MatchdayStack (run after every session)
 - make replay MATCH=<id> SPEED=10   start a replay in the cloud
-- python -m generator replay --match <id> --speed 60   local replay, no AWS
+- python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
+- python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting
+- python -m generator matches | convert --match <id> | stats --match <id>   list, convert to data/converted/, numbers
+- Default match ids: 3895232 = Leverkusen 3-0 Bayern (10 Feb 2024), 3895074 = Bayern 2-2 Leverkusen (15 Sep 2023)
 
 ## Rules
 - Region eu-central-1. Every resource gets the tag project=matchday (set once on the CDK app).
@@ -51,4 +54,4 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - At the end of each session, add two exam-style questions about the decisions made to docs/exam-notes.md, and save screenshots and numbers for later posts to docs/posts/.
 
 ## Current phase
-Phase 1 – generator and event format. Phase 0 done on 2026-12-17. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)
+Phase 2 – ingestion and the match clock. Phase 0 done on 2026-12-17, Phase 1 done on 2026-12-30. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)

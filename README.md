@@ -2,7 +2,7 @@
 
 **The idea in 5 lines**
 
-1. A football match is a data stream: about 3,400 events in 90 minutes.
+1. A football match is a data stream: about 4,000 events in 90 minutes (4,159 in Leverkusen 3-0 Bayern).
 2. This project replays real Bundesliga matches (StatsBomb open data) as a live event stream on AWS.
 3. A fully serverless pipeline ingests, processes and stores every event and computes expected goals (xG) for each shot.
 4. A public fan page shows score, event feed and an xG race chart, updated live in under a second.
@@ -35,8 +35,8 @@ Two CDK stacks keep idle cost near zero:
 | Phase | Goal | Status |
 |---|---|---|
 | 0 | Setup and guardrails | ✅ done (CoreStack deployed, alerts tested) |
-| 1 | Generator and event format | next |
-| 2 | Ingestion and the match clock | |
+| 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
+| 2 | Ingestion and the match clock | next |
 | 3 | Processing and match state | |
 | 4 | The xG model | |
 | 5 | The live fan page | |
@@ -55,6 +55,19 @@ make test
 make synth BUDGET_EMAIL=you@example.com
 make core-up BUDGET_EMAIL=you@example.com   # deploys CoreStack (needs AWS credentials)
 ```
+
+### Replay a match locally (no AWS)
+
+```powershell
+python -m generator matches                            # the 34 Leverkusen 2023/24 matches and their ids
+python -m generator replay --match 3895232 --speed 60  # Leverkusen 3-0 Bayern in about 98 seconds
+python -m generator replay --synthetic --seed 7 --speed 0 --only Shot
+python -m generator stats --match 3895232              # numbers: events, types, sizes
+```
+
+The first run downloads the match from StatsBomb open data into `data/` (git-ignored). Every event is
+converted to the [event envelope](services/common/envelope.py); see
+[ADR 0002](docs/adr/0002-event-envelope.md).
 
 > **Cost warning:** from Phase 2 on, MatchdayStack holds a Kinesis shard billed per hour.
 > Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails
