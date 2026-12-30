@@ -1,9 +1,12 @@
 """CoreStack: always-on resources with near-zero idle cost.
 
-Rule from CLAUDE.md: nothing that bills per hour lives here. In Phase 0 that means:
+Rule from CLAUDE.md: nothing that bills per hour lives here. That means:
 - an AWS Budgets budget with email alerts (budgets without actions are free),
 - a stack watchdog: an hourly Lambda that emails you if MatchdayStack (which holds the
-  per-hour Kinesis shard from Phase 2 on) has been deployed for too long.
+  per-hour Kinesis shard) has been deployed for too long,
+- from Phase 2: the match bucket, the publisher Lambda and the Step Functions match clock.
+  They bill per request only, so they cost nothing between sessions. The publisher writes to
+  the stream in MatchdayStack by its fixed name, without a cross-stack reference.
 """
 
 from pathlib import Path
@@ -15,20 +18,37 @@ from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subs
 from aws_cdk import aws_ssm as ssm
+from aws_cdk import aws_stepfunctions as sfn
+from aws_cdk import aws_stepfunctions_tasks as tasks
 from constructs import Construct
 
 from infra.stacks.matchday_stack import STACK_NAME as MATCHDAY_STACK_NAME
+from infra.stacks.matchday_stack import STREAM_NAME
 
-SERVICES_DIR = Path(__file__).resolve().parents[2] / "services"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SERVICES_DIR = REPO_ROOT / "services"
+
+# The publisher imports services.common.*, so its asset is the repo root reduced to services/.
+SERVICES_PACKAGE_EXCLUDES = [
+    "*",
+    ".*",
+    "!services",
+    "!services/**",
+    "**/__pycache__",
+    "**/*.pyc",
+]
 
 # Public SSM parameter maintained by the Powertools team; resolved at deploy time to the
 # latest AWS-managed Powertools v3 layer ARN for this region and architecture.
 POWERTOOLS_LAYER_PARAM = "/aws/service/powertools/python/arm64/python3.13/latest"
 
 WATCHDOG_FUNCTION_NAME = "matchday-stack-watchdog"
+PUBLISHER_FUNCTION_NAME = "matchday-publisher"
+MATCH_CLOCK_NAME = "matchday-match-clock"
 BUDGET_NAME = "matchday-monthly"
 
 
@@ -49,6 +69,29 @@ class CoreStack(Stack):
         self._add_budget(alert_email, forecast_threshold_usd, actual_threshold_usd)
         self.alerts_topic = self._add_alerts_topic(alert_email)
         self.watchdog = self._add_stack_watchdog(self.alerts_topic, watchdog_max_age_hours)
+        self.match_bucket = self._add_match_bucket()
+        self.publisher = self._add_publisher(self.match_bucket)
+        self.match_clock = self._add_match_clock(self.publisher)
+
+    def _powertools_layer(self) -> lambda_.ILayerVersion:
+        """One layer reference for every function in the stack."""
+        existing = self.node.try_find_child("PowertoolsLayer")
+        if existing is not None:
+            return existing  # type: ignore[return-value]
+        return lambda_.LayerVersion.from_layer_version_arn(
+            self,
+            "PowertoolsLayer",
+            ssm.StringParameter.value_for_string_parameter(self, POWERTOOLS_LAYER_PARAM),
+        )
+
+    def _log_group(self, construct_id: str, name: str) -> logs.LogGroup:
+        return logs.LogGroup(
+            self,
+            construct_id,
+            log_group_name=name,
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
 
     def _add_budget(self, email: str, forecast_usd: float, actual_usd: float) -> None:
         def notification(kind: str, threshold: float):
@@ -94,19 +137,8 @@ class CoreStack(Stack):
         return topic
 
     def _add_stack_watchdog(self, topic: sns.Topic, max_age_hours: int) -> lambda_.Function:
-        log_group = logs.LogGroup(
-            self,
-            "StackWatchdogLogs",
-            log_group_name=f"/aws/lambda/{WATCHDOG_FUNCTION_NAME}",
-            retention=logs.RetentionDays.ONE_WEEK,
-            removal_policy=RemovalPolicy.DESTROY,
-        )
-
-        powertools_layer = lambda_.LayerVersion.from_layer_version_arn(
-            self,
-            "PowertoolsLayer",
-            ssm.StringParameter.value_for_string_parameter(self, POWERTOOLS_LAYER_PARAM),
-        )
+        log_group = self._log_group("StackWatchdogLogs", f"/aws/lambda/{WATCHDOG_FUNCTION_NAME}")
+        powertools_layer = self._powertools_layer()
 
         fn = lambda_.Function(
             self,
@@ -159,3 +191,101 @@ class CoreStack(Stack):
 
         CfnOutput(self, "StackWatchdogFunctionName", value=fn.function_name)
         return fn
+
+    def _add_match_bucket(self) -> s3.Bucket:
+        """Private bucket for converted matches (matches/<matchId>.json, about 1 MB each)."""
+        bucket = s3.Bucket(
+            self,
+            "MatchBucket",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            object_ownership=s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+            # Deleted with CoreStack at the end of the project (empty it first, see setup guide).
+            # No auto_delete_objects: it adds a helper Lambda with wildcard S3 permissions.
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        CfnOutput(self, "MatchBucketName", value=bucket.bucket_name)
+        return bucket
+
+    def _add_publisher(self, bucket: s3.Bucket) -> lambda_.Function:
+        fn = lambda_.Function(
+            self,
+            "Publisher",
+            function_name=PUBLISHER_FUNCTION_NAME,
+            description="Puts the events of one match minute into the Kinesis stream",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="services.publisher.handler.lambda_handler",
+            code=lambda_.Code.from_asset(str(REPO_ROOT), exclude=SERVICES_PACKAGE_EXCLUDES),
+            layers=[self._powertools_layer()],
+            memory_size=256,
+            timeout=Duration.seconds(30),
+            tracing=lambda_.Tracing.ACTIVE,
+            log_group=self._log_group("PublisherLogs", f"/aws/lambda/{PUBLISHER_FUNCTION_NAME}"),
+            environment={
+                "MATCH_BUCKET": bucket.bucket_name,
+                "STREAM_NAME": STREAM_NAME,
+                "POWERTOOLS_SERVICE_NAME": "publisher",
+                "POWERTOOLS_METRICS_NAMESPACE": "Matchday",
+                "POWERTOOLS_LOG_LEVEL": "INFO",
+            },
+        )
+        # Least privilege: read match files only, and write to the one stream by name.
+        # The stream lives in MatchdayStack and may not exist; the ARN is built, not imported.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:GetObject"], resources=[bucket.arn_for_objects("matches/*")]
+            )
+        )
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["kinesis:PutRecords"],
+                resources=[
+                    self.format_arn(service="kinesis", resource="stream", resource_name=STREAM_NAME)
+                ],
+            )
+        )
+        CfnOutput(self, "PublisherFunctionName", value=fn.function_name)
+        return fn
+
+    def _add_match_clock(self, publisher: lambda_.Function) -> sfn.StateMachine:
+        """Standard workflow: publish a minute, wait 60/speed seconds, repeat until full time."""
+        publish = tasks.LambdaInvoke(
+            self,
+            "Publish minute",
+            lambda_function=publisher,
+            payload_response_only=True,
+            retry_on_service_exceptions=True,
+            comment="Puts all events of the current match minute into Kinesis",
+        )
+        wait = sfn.Wait(
+            self,
+            "Wait one match minute",
+            time=sfn.WaitTime.seconds_path("$.waitSeconds"),
+            comment="60 / speed seconds, e.g. 6 s at 10x",
+        )
+        full_time = sfn.Succeed(self, "Full time")
+        definition = publish.next(
+            sfn.Choice(self, "Final whistle?")
+            .when(sfn.Condition.boolean_equals("$.done", True), full_time)
+            .otherwise(wait.next(publish))
+        )
+
+        log_group = self._log_group("MatchClockLogs", f"/aws/vendedlogs/states/{MATCH_CLOCK_NAME}")
+        machine = sfn.StateMachine(
+            self,
+            "MatchClock",
+            state_machine_name=MATCH_CLOCK_NAME,
+            state_machine_type=sfn.StateMachineType.STANDARD,
+            definition_body=sfn.DefinitionBody.from_chainable(definition),
+            comment="Matchday match clock: replays one match into Kinesis, minute by minute",
+            # A real-time replay (speed 1) takes about 100 minutes.
+            timeout=Duration.hours(3),
+            tracing_enabled=True,
+            logs=sfn.LogOptions(
+                destination=log_group, level=sfn.LogLevel.ERROR, include_execution_data=False
+            ),
+        )
+        CfnOutput(self, "MatchClockArn", value=machine.state_machine_arn)
+        return machine
