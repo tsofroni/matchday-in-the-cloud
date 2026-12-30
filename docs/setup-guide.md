@@ -273,6 +273,35 @@ milestone.
 
 ---
 
+## Phase 1 — Replay a match locally (no AWS, about 5 minutes)
+
+Phase 1 runs entirely on your machine: nothing is deployed and nothing costs money. Keep the venv
+active (`.venv\Scripts\Activate.ps1`); no AWS profile or `BUDGET_EMAIL` is needed.
+
+1. **Pull the latest code and reinstall** (no new dependencies, but it does no harm):
+
+   ```powershell
+   git pull
+   make install
+   make test
+   ```
+
+2. **List the matches:** `python -m generator matches`. The first run downloads the season file from
+   StatsBomb open data into `data/raw/` (git-ignored).
+3. **Replay the default match at 60x:** `python -m generator replay --match 3895232 --speed 60`
+   (or `make replay-local`). It takes about 98 seconds and ends with
+   `FT  Bayer Leverkusen 3-0 Bayern Munich (official 3-0)`. Press Ctrl+C to stop early.
+4. **Try the variants:**
+   - Only the big moments: `python -m generator replay --speed 0 --only Shot,Substitution`
+   - The 2-2 in Munich: `python -m generator replay --match 3895074 --speed 0 --only Shot`
+   - A synthetic match: `python -m generator replay --synthetic --seed 7 --speed 0 --only Shot`
+   - Raw envelopes: `python -m generator replay --speed 0 --jsonl --only Shot | Select-Object -First 1`
+5. **Numbers for the post:** `python -m generator stats --match 3895232`.
+
+📸 Screenshot (or screen-record) the 60x replay and the `stats` output for the Phase 1 post.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -284,4 +313,6 @@ milestone.
 | `Missing CDK context 'budgetEmail'` | Use the make targets, or add `-c budgetEmail=you@example.com` to raw `npx aws-cdk` commands |
 | `SSM parameter /cdk-bootstrap/... not found` | Step 4 (bootstrap) was skipped or ran in another region |
 | Deploy fails on the Powertools layer parameter | Check the region is `eu-central-1`; the public parameter `/aws/service/powertools/python/arm64/python3.13/latest` must resolve |
+| `UnicodeEncodeError` printing player names | Use `python -m generator` (it switches the console to UTF-8); for your own scripts set `$env:PYTHONIOENCODING = "utf-8"` |
+| `urlopen error` on the first replay | No internet access to raw.githubusercontent.com; the download is cached in `data/raw/` after one success |
 | No watchdog email | Subscription not confirmed (Step 6) or check the spam folder |
