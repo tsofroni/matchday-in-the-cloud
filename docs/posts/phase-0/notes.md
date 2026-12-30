@@ -29,7 +29,7 @@ real thing."
 ## Screenshots to collect
 
 - [x] `make diff` output for CoreStack: [make-diff.png](make-diff.png)
-- [ ] CloudFormation console with CDKToolkit and CoreStack
+- [x] CloudFormation console with CDKToolkit and CoreStack: [cloudformation_stack.png](cloudformation_stack.png)
 - [x] Budget `matchday-monthly` with the two alerts: [budgets.png](budgets.png)
 - [ ] Budget alert email (address hidden)
 - [x] Watchdog test email: [alert-email.png](alert-email.png)
