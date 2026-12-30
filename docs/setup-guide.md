@@ -499,6 +499,7 @@ stream bills from the moment step 2 finishes until step 6 finishes.
 | Deploy fails on the Powertools layer parameter | Check the region is `eu-central-1`; the public parameter `/aws/service/powertools/python/arm64/python3.13/latest` must resolve |
 | `UnicodeEncodeError` printing player names | Use `python -m generator` (it switches the console to UTF-8); for your own scripts set `$env:PYTHONIOENCODING = "utf-8"` |
 | `urlopen error` on the first replay | No internet access to raw.githubusercontent.com; the download is cached in `data/raw/` after one success |
+| `MissingDependencyException: ... pip install "botocore[crt]"` | boto3 needs the CRT extra to read `aws login` credentials: `git pull` and `make install` (requirements-dev.txt has `boto3[crt]`) |
 | `Stream matchday-events not found: deploy it with make matchday-up` | MatchdayStack is not deployed (Part B, step 2) |
 | `CoreStack has no output MatchBucketName` | CoreStack is from Phase 0: run Part A, step 4 (`make core-up`) |
 | Execution fails in *Publish minute* with `NoSuchKey` | The match is not in the bucket: `make upload MATCH=<id>`, or use `make replay`, which uploads first |
