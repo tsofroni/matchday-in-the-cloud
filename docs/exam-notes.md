@@ -61,3 +61,36 @@ fan page subtracts `emittedAt` from its own receive time to measure end-to-end l
 metric in Phase 5). `emittedAt` is stamped at emit time, never stored in the converted match, so the same
 file can be replayed many times.
 </details>
+
+## Phase 2 – Ingestion and the match clock (2026-12-30)
+
+**Q1. A workflow must call a Lambda function once per match minute and wait 6 to 60 seconds between
+calls. A replay takes 10 to 100 minutes. Which design costs the least and stays within service limits?**
+
+- A. One Lambda function that loops and sleeps between minutes
+- B. A Step Functions Express workflow with a Wait state
+- C. A Step Functions Standard workflow with a Wait state
+- D. An EventBridge Scheduler schedule that fires every 6 seconds
+
+<details><summary>Answer</summary>
+
+**C.** A Standard workflow can run for up to a year and bills per state transition, not per second, so
+waiting is free: about 300 transitions per match, inside the free tier of 4,000 a month. A Lambda that
+sleeps bills for every second of waiting and stops after 15 minutes. An Express workflow runs for at most
+5 minutes. EventBridge Scheduler's finest rate is one minute, and it knows nothing about the match or
+the final whistle.
+</details>
+
+**Q2. A producer writes events with `PutRecords` to a 1-shard Kinesis stream, all with the same partition
+key. Under throttling, some records in a batch fail and are retried. What happens to the order, and how
+does this project handle it?**
+
+<details><summary>Answer</summary>
+
+`PutRecords` does not guarantee order: a single record failing does not stop the others in the batch.
+A failed record that is retried lands after records that were sent behind it. Strict order needs
+`PutRecord` per event with `SequenceNumberForOrdering`, which means many more API calls. This project
+keeps `PutRecords` (one call per match minute), retries only the failed records, and puts a `seq`
+number in every envelope. The consumer checks `seq` and reports out-of-order records, and the Phase 3
+processor will sort or ignore by it.
+</details>

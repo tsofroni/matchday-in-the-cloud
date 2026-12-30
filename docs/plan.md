@@ -250,6 +250,9 @@ season_id 281); default replay Leverkusen 3-0 FC Bayern, second match the 2-2 in
 - A small local consumer script that tails the stream.
 - CDK assertions tests for the stack. Show cdk diff before any deploy.
 
+(Built differently on purpose: only the stream lives in MatchdayStack; the bucket, publisher and match clock
+are free while idle and live in CoreStack. See ADR 0003.)
+
 **Phase 3.**
 - Processor Lambda on the stream: batch size 100, batching window 1 s, ReportBatchItemFailures, bisect on
   error, max 3 retries, SQS on-failure destination.
