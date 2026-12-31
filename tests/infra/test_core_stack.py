@@ -72,7 +72,14 @@ def test_alerts_topic_has_email_subscription(template):
 
 @pytest.mark.parametrize(
     "resource_type",
-    ["AWS::Lambda::Function", "AWS::SNS::Topic", "AWS::IAM::Role", "AWS::Logs::LogGroup"],
+    [
+        "AWS::Lambda::Function",
+        "AWS::SNS::Topic",
+        "AWS::IAM::Role",
+        "AWS::Logs::LogGroup",
+        "AWS::DynamoDB::Table",
+        "AWS::SQS::Queue",
+    ],
 )
 def test_project_tag_on_resources(template, resource_type):
     resources = template.find_resources(resource_type)
@@ -139,6 +146,10 @@ def test_describe_stacks_scoped_to_matchday_stack(template):
         "AWS::EC2::VPC",
         "AWS::EC2::VPCEndpoint",
         "AWS::SageMaker::Endpoint",
+        "AWS::Glue::Crawler",
+        # Bound to the stream: these belong in MatchdayStack (ADR 0003, 0004).
+        "AWS::KinesisFirehose::DeliveryStream",
+        "AWS::Lambda::EventSourceMapping",
     ],
 )
 def test_nothing_billed_per_hour_in_core(template, billed_per_hour):
@@ -201,19 +212,38 @@ def test_publisher_lambda_settings(template):
     )
 
 
-def _statement_with(template, action):
-    found = [s for s in _statements(template) if s["Action"] == action]
-    assert len(found) == 1, f"expected one statement with {action}"
+def _function_statements(template, function_name: str) -> list[dict]:
+    """Policy statements attached to the execution role of one function."""
+    function = next(
+        resource
+        for resource in template.find_resources("AWS::Lambda::Function").values()
+        if resource["Properties"].get("FunctionName") == function_name
+    )
+    role_id = function["Properties"]["Role"]["Fn::GetAtt"][0]
+    statements = []
+    for policy in template.find_resources("AWS::IAM::Policy").values():
+        if {"Ref": role_id} in policy["Properties"]["Roles"]:
+            statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    return statements
+
+
+def _statement_with(template, function_name: str, action: str) -> dict:
+    found = [
+        s
+        for s in _function_statements(template, function_name)
+        if action in (s["Action"] if isinstance(s["Action"], list) else [s["Action"]])
+    ]
+    assert len(found) == 1, f"expected one statement with {action} for {function_name}"
     return found[0]
 
 
 def test_publisher_writes_only_to_the_named_stream(template):
-    resource = _statement_with(template, "kinesis:PutRecords")["Resource"]
+    resource = _statement_with(template, "matchday-publisher", "kinesis:PutRecords")["Resource"]
     assert "stream/matchday-events" in str(resource)
 
 
 def test_publisher_reads_only_match_files(template):
-    resource = _statement_with(template, "s3:GetObject")["Resource"]
+    resource = _statement_with(template, "matchday-publisher", "s3:GetObject")["Resource"]
     assert "/matches/*" in str(resource)
 
 
@@ -250,17 +280,189 @@ def test_match_clock_loops_publish_wait_until_final_whistle(template):
     assert states["Full time"]["Type"] == "Succeed"
 
 
-def test_publisher_package_contains_only_services():
+@pytest.mark.parametrize("package", ["services.publisher", "services.processor"])
+def test_function_package_contains_only_services(package):
     context = {"budgetEmail": "test@example.com", "aws:cdk:enable-asset-metadata": True}
     app = build_app(cdk.App(context=context))
     assembly = app.synth()
     stack = assembly.get_stack_by_name("CoreStack")
-    publisher = next(
+    function = next(
         resource
         for resource in stack.template["Resources"].values()
         if resource["Type"] == "AWS::Lambda::Function"
-        and resource["Properties"]["Handler"].startswith("services.publisher")
+        and resource["Properties"]["Handler"].startswith(package)
     )
-    asset_dir = Path(assembly.directory) / publisher["Metadata"]["aws:asset:path"]
+    asset_dir = Path(assembly.directory) / function["Metadata"]["aws:asset:path"]
     top_level = {path.name for path in asset_dir.iterdir()}
     assert top_level == {"services"}
+
+
+# --- Phase 3: processor, match state, goals, archive (all free while idle) ---
+
+
+def test_match_state_table_is_on_demand_with_pk_and_sk(template):
+    template.has_resource(
+        "AWS::DynamoDB::Table",
+        {
+            "Properties": Match.object_like(
+                {
+                    "TableName": "matchday-match-state",
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "KeySchema": [
+                        {"AttributeName": "pk", "KeyType": "HASH"},
+                        {"AttributeName": "sk", "KeyType": "RANGE"},
+                    ],
+                }
+            ),
+            "DeletionPolicy": "Delete",
+        },
+    )
+
+
+def test_processor_dlq_keeps_messages_14_days(template):
+    template.has_resource_properties(
+        "AWS::SQS::Queue",
+        {
+            "QueueName": "matchday-processor-dlq",
+            "MessageRetentionPeriod": 14 * 24 * 3600,
+            "SqsManagedSseEnabled": True,
+        },
+    )
+
+
+def test_processor_lambda_settings(template):
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "FunctionName": "matchday-processor",
+            "Handler": "services.processor.handler.lambda_handler",
+            "Runtime": "python3.13",
+            "Architectures": ["arm64"],
+            "MemorySize": 256,
+            "Timeout": 30,
+            "TracingConfig": {"Mode": "Active"},
+            "Layers": Match.any_value(),
+            "Environment": {
+                "Variables": Match.object_like(
+                    {"TABLE_NAME": Match.any_value(), "MATCH_BUCKET": Match.any_value()}
+                )
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "resource_part"),
+    [
+        ("kinesis:GetRecords", "stream/matchday-events"),
+        ("dynamodb:UpdateItem", "MatchState"),
+        ("s3:GetObject", "/matches/*"),
+        ("events:PutEvents", "event-bus/default"),
+        ("sqs:SendMessage", "ProcessorDlq"),
+    ],
+)
+def test_processor_permissions_are_scoped(template, action, resource_part):
+    statement = _statement_with(template, "matchday-processor", action)
+    assert resource_part in json.dumps(statement["Resource"])
+
+
+def test_processor_cannot_scan_or_delete(template):
+    actions = [
+        action
+        for statement in _function_statements(template, "matchday-processor")
+        for action in (
+            statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        )
+    ]
+    assert "dynamodb:Scan" not in actions
+    assert "dynamodb:DeleteItem" not in actions
+    assert "kinesis:PutRecords" not in actions
+
+
+def test_goal_rule_sends_match_goals_to_logs_and_email(template):
+    rule = next(
+        r
+        for r in template.find_resources("AWS::Events::Rule").values()
+        if r["Properties"].get("Name") == "matchday-goals"
+    )
+    props = rule["Properties"]
+    assert props["EventPattern"] == {"source": ["matchday.processor"], "detail-type": ["MatchGoal"]}
+    targets = props["Targets"]
+    assert len(targets) == 2
+    assert ":log-group:" in json.dumps(targets[0]["Arn"])
+    assert "Goal!" in targets[1]["InputTransformer"]["InputTemplate"]
+    template.has_resource_properties(
+        "AWS::SNS::Subscription",
+        {"Protocol": "email", "TopicArn": {"Ref": Match.string_like_regexp("GoalsTopic")}},
+    )
+
+
+def test_no_custom_resources(template):
+    custom = [
+        r["Type"]
+        for r in template.to_json()["Resources"].values()
+        if r["Type"].startswith("Custom::")
+    ]
+    assert custom == []
+
+
+def test_goal_log_group_accepts_eventbridge(template):
+    policy = next(iter(template.find_resources("AWS::Logs::ResourcePolicy").values()))
+    assert "events.amazonaws.com" in json.dumps(policy["Properties"]["PolicyDocument"])
+
+
+def test_archive_bucket_name_is_published_in_ssm(template):
+    template.has_resource_properties(
+        "AWS::SSM::Parameter",
+        {"Name": "/matchday/archive-bucket-name", "Type": "String", "Value": Match.any_value()},
+    )
+
+
+def test_archive_bucket_expires_athena_results(template):
+    template.has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "LifecycleConfiguration": {
+                "Rules": [
+                    Match.object_like(
+                        {"Prefix": "athena-results/", "ExpirationInDays": 30, "Status": "Enabled"}
+                    )
+                ]
+            }
+        },
+    )
+
+
+def test_raw_events_table_uses_partition_projection(template):
+    table = next(iter(template.find_resources("AWS::Glue::Table").values()))
+    table_input = table["Properties"]["TableInput"]
+    assert table_input["Name"] == "raw_events"
+    params = table_input["Parameters"]
+    assert params["projection.enabled"] == "true"
+    assert params["projection.dt.type"] == "date"
+    assert "raw/dt=${dt}/" in json.dumps(params["storage.location.template"])
+    serde = table_input["StorageDescriptor"]["SerdeInfo"]
+    assert serde["SerializationLibrary"] == "org.openx.data.jsonserde.JsonSerDe"
+    columns = {c["Name"] for c in table_input["StorageDescriptor"]["Columns"]}
+    assert {"eventid", "matchid", "team", "type", "details"} <= columns
+
+
+def test_athena_workgroup_caps_each_query(template):
+    template.has_resource_properties(
+        "AWS::Athena::WorkGroup",
+        {
+            "Name": "matchday",
+            "WorkGroupConfiguration": Match.object_like(
+                {
+                    "EnforceWorkGroupConfiguration": True,
+                    "BytesScannedCutoffPerQuery": 100 * 1024 * 1024,
+                }
+            ),
+        },
+    )
+
+
+def test_shots_query_dedupes_by_event_id(template):
+    query = next(iter(template.find_resources("AWS::Athena::NamedQuery").values()))
+    assert "count(DISTINCT eventid)" in query["Properties"]["QueryString"]
+    assert query["Properties"]["WorkGroup"] == "matchday"

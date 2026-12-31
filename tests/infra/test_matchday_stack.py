@@ -1,8 +1,10 @@
-"""MatchdayStack holds only the provisioned 1-shard Kinesis stream, deleted on destroy."""
+"""MatchdayStack: the 1-shard stream plus what is bound to it, all deleted on destroy."""
+
+import json
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Match, Template
 
 from infra.app import build_app
 
@@ -22,9 +24,17 @@ def test_stack_is_in_frankfurt(stack):
     assert stack.region == "eu-central-1"
 
 
-def test_only_resource_is_the_stream(template):
-    resources = template.to_json()["Resources"]
-    assert [r["Type"] for r in resources.values()] == ["AWS::Kinesis::Stream"]
+def test_only_the_stream_and_its_consumers(template):
+    types = sorted(r["Type"] for r in template.to_json()["Resources"].values())
+    assert types == [
+        "AWS::IAM::Policy",
+        "AWS::IAM::Role",
+        "AWS::Kinesis::Stream",
+        "AWS::KinesisFirehose::DeliveryStream",
+        "AWS::Lambda::EventSourceMapping",
+        "AWS::Logs::LogGroup",
+        "AWS::Logs::LogStream",
+    ]
 
 
 def test_stream_is_provisioned_one_shard_24h_managed_key(template):
@@ -46,6 +56,83 @@ def test_stream_is_deleted_with_the_stack(template):
     )
 
 
+def test_nothing_is_retained_after_destroy(template):
+    for logical_id, resource in template.to_json()["Resources"].items():
+        assert resource.get("DeletionPolicy", "Delete") == "Delete", logical_id
+
+
+def test_no_cross_stack_references(template):
+    assert "Fn::ImportValue" not in json.dumps(template.to_json())
+
+
 def test_stream_carries_project_tag(template):
     stream = next(iter(template.find_resources("AWS::Kinesis::Stream").values()))
     assert {"Key": "project", "Value": "matchday"} in stream["Properties"]["Tags"]
+
+
+def test_processor_mapping_settings(template):
+    template.has_resource_properties(
+        "AWS::Lambda::EventSourceMapping",
+        {
+            "FunctionName": "matchday-processor",
+            "EventSourceArn": Match.any_value(),
+            "StartingPosition": "TRIM_HORIZON",
+            "BatchSize": 100,
+            "MaximumBatchingWindowInSeconds": 1,
+            "ParallelizationFactor": 1,
+            "FunctionResponseTypes": ["ReportBatchItemFailures"],
+            "BisectBatchOnFunctionError": True,
+            "MaximumRetryAttempts": 3,
+        },
+    )
+
+
+def test_failed_records_go_to_the_named_dlq(template):
+    mapping = next(iter(template.find_resources("AWS::Lambda::EventSourceMapping").values()))
+    destination = mapping["Properties"]["DestinationConfig"]["OnFailure"]["Destination"]
+    assert ":sqs:eu-central-1:" in json.dumps(destination)
+    assert ":matchday-processor-dlq" in json.dumps(destination)
+
+
+def test_archive_reads_the_stream_and_writes_daily_gzip_folders(template):
+    template.has_resource_properties(
+        "AWS::KinesisFirehose::DeliveryStream",
+        {
+            "DeliveryStreamName": "matchday-archive",
+            "DeliveryStreamType": "KinesisStreamAsSource",
+            "ExtendedS3DestinationConfiguration": Match.object_like(
+                {
+                    "Prefix": "raw/dt=!{timestamp:yyyy-MM-dd}/",
+                    "ErrorOutputPrefix": Match.string_like_regexp(
+                        r"^errors/!\{firehose:error-output-type\}/"
+                    ),
+                    "BufferingHints": {"IntervalInSeconds": 60, "SizeInMBs": 5},
+                    "CompressionFormat": "GZIP",
+                }
+            ),
+        },
+    )
+
+
+def test_archive_bucket_comes_from_ssm(template):
+    params = template.to_json()["Parameters"]
+    ssm = [p for p in params.values() if p.get("Default") == "/matchday/archive-bucket-name"]
+    assert len(ssm) == 1
+    assert ssm[0]["Type"] == "AWS::SSM::Parameter::Value<String>"
+
+
+def test_archive_role_writes_only_archive_prefixes(template):
+    policy = next(iter(template.find_resources("AWS::IAM::Policy").values()))
+    statements = policy["Properties"]["PolicyDocument"]["Statement"]
+    put = next(s for s in statements if "s3:PutObject" in s["Action"])
+    resources = json.dumps(put["Resource"])
+    assert "/raw/*" in resources and "/errors/*" in resources
+    for statement in statements:
+        actions = (
+            statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        )
+        assert all("*" not in action for action in actions)
+
+
+def test_archive_logs_keep_7_days(template):
+    template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
