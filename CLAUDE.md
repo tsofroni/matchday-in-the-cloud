@@ -33,6 +33,7 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make upload MATCH=<id>   upload a converted match to the match bucket (CoreStack only, free)
 - make replay MATCH=<id> SPEED=10   upload + start the Step Functions match clock (needs MatchdayStack)
 - make tail MATCH=<id>     print the Kinesis stream and check the order by seq
+- make diagrams           render docs/diagrams/*.png (requirements-docs.txt + Graphviz); keep docs/architecture.md in sync when the architecture changes
 - python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
 - python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting
 - python -m generator matches | convert --match <id> | stats --match <id>   list, convert to data/converted/, numbers
