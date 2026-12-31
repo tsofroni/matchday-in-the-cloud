@@ -151,7 +151,9 @@ def publish_minute(
     envelopes = minutes[request.minute]
     records = [
         {
-            "Data": envelope.with_emitted_at(now()).to_json().encode("utf-8"),
+            # One JSON object per line: Firehose concatenates records as they are, and Athena
+            # reads the archive line by line. json.loads ignores the trailing newline.
+            "Data": (envelope.with_emitted_at(now()).to_json() + "\n").encode("utf-8"),
             "PartitionKey": envelope.match_id,
         }
         for envelope in envelopes

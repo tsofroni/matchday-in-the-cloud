@@ -13,20 +13,9 @@ from typing import Any
 from generator import statsbomb
 from generator.matchfile import Match
 from services.common.envelope import Envelope
+from services.common.key_events import is_key_event
 
 SOURCE = "StatsBomb Open Data"
-
-KEY_EVENT_TYPES = frozenset(
-    {
-        "Starting XI",
-        "Half Start",
-        "Half End",
-        "Shot",
-        "Own Goal For",
-        "Own Goal Against",
-        "Substitution",
-    }
-)
 
 # Type name -> key of its nested block, where it does not follow the snake_case rule.
 _BLOCK_KEY_OVERRIDES = {"Goal Keeper": "goalkeeper"}
@@ -106,10 +95,6 @@ def to_envelope(raw: dict[str, Any], match_id: str) -> Envelope:
         location=_location(raw.get("location")),
         details=details_for(raw),
     )
-
-
-def is_key_event(envelope: Envelope) -> bool:
-    return envelope.type in KEY_EVENT_TYPES or "card" in envelope.details
 
 
 def convert_events(raw_events: list[dict[str, Any]], match_id: str) -> list[Envelope]:
