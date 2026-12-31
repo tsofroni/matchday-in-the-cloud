@@ -16,12 +16,13 @@ require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerS
 show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
-	convert replay-local upload tail diagrams
+	convert replay-local upload tail state reset-state poison dlq shots diagrams
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
 	@echo Local, no AWS: convert MATCH=3895232, replay-local MATCH=3895232 SPEED=60, MATCH=synthetic
 	@echo Cloud, AWS_PROFILE: upload MATCH=3895232 - replay MATCH=3895232 SPEED=10 - tail MATCH=3895232
+	@echo Phase 3, AWS_PROFILE: state MATCH=3895232 - reset-state - poison - dlq - shots
 	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
@@ -82,6 +83,7 @@ SPEED ?= 60
 CLOUD_SPEED = $(if $(filter command line,$(origin SPEED)),$(SPEED),10)
 SEED ?= 7
 REPLAY_SOURCE = $(if $(filter synthetic,$(MATCH)),--synthetic --seed $(SEED),--match $(MATCH))
+MATCH_ID = $(if $(filter synthetic,$(MATCH)),synthetic-$(SEED),$(MATCH))
 
 convert:
 	$(PYTHON) -m generator convert --match $(MATCH)
@@ -103,7 +105,30 @@ replay:
 
 tail:
 	$(require-profile)
-	$(PYTHON) -m generator tail $(if $(filter synthetic,$(MATCH)),--match synthetic-$(SEED),--match $(MATCH))
+	$(PYTHON) -m generator tail --match $(MATCH_ID)
+
+# Processing checks (Phase 3). state, reset-state, dlq and shots need CoreStack only;
+# poison needs the stream (MatchdayStack).
+
+state:
+	$(require-profile)
+	$(PYTHON) -m generator state --match $(MATCH_ID)
+
+reset-state:
+	$(require-profile)
+	$(PYTHON) -m generator state --match $(MATCH_ID) --reset
+
+poison:
+	$(require-profile)
+	$(PYTHON) -m generator poison --match $(MATCH_ID)
+
+dlq:
+	$(require-profile)
+	$(PYTHON) -m generator dlq
+
+shots:
+	$(require-profile)
+	$(PYTHON) -m generator shots
 
 # Architecture diagrams (docs/architecture.md). Needs: pip install -r requirements-docs.txt and Graphviz.
 diagrams:

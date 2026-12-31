@@ -11,7 +11,7 @@ generator (Step Functions match clock + publisher Lambda) -> Kinesis (1 shard, p
 Late joiners read current state from a catch-up Lambda function URL.
 
 ## Repository layout
-- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock) and MatchdayStack (only the Kinesis stream, deployed per session)
+- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock, processor, match state table, DLQ, goal rule, archive, Glue/Athena) and MatchdayStack (the Kinesis stream plus its event source mapping and Firehose, deployed per session); shared fixed names in infra/stacks/names.py
 - services/         Python 3.13 Lambda handlers, one folder per function, shared code in services/common/
 - generator/        Python package: StatsBomb converter, local replay CLI, synthetic match mode
 - model/            xG notebook, training script, exported xg_model.json
@@ -33,6 +33,9 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make upload MATCH=<id>   upload a converted match to the match bucket (CoreStack only, free)
 - make replay MATCH=<id> SPEED=10   upload + start the Step Functions match clock (needs MatchdayStack)
 - make tail MATCH=<id>     print the Kinesis stream and check the order by seq
+- make state MATCH=<id>    match state from DynamoDB with a fingerprint (reset-state deletes it)
+- make poison MATCH=<id>   put one unreadable record on the stream; make dlq shows the DLQ pointer and the record
+- make shots               Athena named query: shots per team from the Firehose archive
 - make diagrams           render docs/diagrams/*.png (requirements-docs.txt + Graphviz); keep docs/architecture.md in sync when the architecture changes
 - python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
 - python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting
@@ -43,8 +46,9 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - Region eu-central-1. Every resource gets the tag project=matchday (set once on the CDK app).
 - Cost first: nothing that bills per hour goes in CoreStack. No VPC, no NAT gateway.
   Kinesis is provisioned with 1 shard and lives only in MatchdayStack. Never use Kinesis on-demand mode.
-  MatchdayStack holds only what bills per hour; CoreStack code refers to the stream by its fixed name
-  (matchday-events), never by a cross-stack reference (ADR 0003).
+  MatchdayStack holds only what bills per hour and what is bound to the stream (event source mapping,
+  Firehose); the stacks find each other's resources by fixed names (infra/stacks/names.py) or an SSM
+  parameter, never by a cross-stack reference (ADR 0003, ADR 0004).
 - Every Lambda: Powertools for AWS Lambda (Logger, Tracer, Metrics), 7-day log retention,
   explicit timeout and memory, least-privilege IAM via CDK grant methods (no wildcard actions).
 - Stream processing must be idempotent (key on eventId) and use partial batch failure reporting.

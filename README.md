@@ -32,8 +32,8 @@ Two CDK stacks keep idle cost near zero:
 
 | Stack | Lifetime | What is in it |
 |---|---|---|
-| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock; later DynamoDB, AppSync, fan page. Nothing billed per hour. |
-| **MatchdayStack** | one replay session | Only the 1-shard Kinesis stream ($0.018 per hour). **Destroy after every session.** |
+| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock, processor Lambda, DynamoDB match state, DLQ, MatchGoal rule (log group and email), archive bucket, Glue table and Athena workgroup; later AppSync and the fan page. Nothing billed per hour. |
+| **MatchdayStack** | one replay session | The 1-shard Kinesis stream ($0.018 per hour, the only hourly cost) and what is bound to it: the processor's event source mapping and the Firehose archive. **Destroy after every session.** |
 
 ## Status
 
@@ -42,7 +42,7 @@ Two CDK stacks keep idle cost near zero:
 | 0 | Setup and guardrails | ✅ done (CoreStack deployed, alerts tested) |
 | 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
 | 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
-| 3 | Processing and match state | next |
+| 3 | Processing and match state | 🔨 built ([ADR 0004](docs/adr/0004-processing-and-match-state.md)); cloud checks pending |
 | 4 | The xG model | |
 | 5 | The live fan page | |
 | 6 | Limits, costs and lessons | |
@@ -82,6 +82,15 @@ make matchday-up BUDGET_EMAIL=you@example.com      # the Kinesis stream: billing
 make tail MATCH=3895232                            # terminal 2: prints the stream, checks the order
 make replay MATCH=3895232                          # terminal 1: match clock at 10x, about 10 minutes
 make matchday-down BUDGET_EMAIL=you@example.com    # billing stops
+```
+
+### Process, poison and query (Phase 3)
+
+```powershell
+make replay MATCH=3895232 ; make state MATCH=3895232   # score sheet from DynamoDB + fingerprint
+make replay MATCH=3895232 SPEED=60                     # same match again: the fingerprint must not change
+make poison MATCH=3895232 ; make dlq                   # one unreadable record ends in the DLQ
+make shots                                             # Athena: shots per team from the Firehose archive
 ```
 
 > **Cost warning:** MatchdayStack holds a Kinesis shard billed per hour ($0.018, even when idle).

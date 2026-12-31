@@ -7,27 +7,43 @@ Rule from CLAUDE.md: nothing that bills per hour lives here. That means:
 - from Phase 2: the match bucket, the publisher Lambda and the Step Functions match clock.
   They bill per request only, so they cost nothing between sessions. The publisher writes to
   the stream in MatchdayStack by its fixed name, without a cross-stack reference.
+- from Phase 3: the processor Lambda and its DLQ, the DynamoDB match state, the MatchGoal rule
+  (log group and email), and the archive bucket with its Glue table and Athena workgroup. The
+  event source mapping and the Firehose delivery stream, which are bound to the stream, live in
+  MatchdayStack and find these resources by name (ADR 0004).
 """
 
 from pathlib import Path
 
-from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+import jsii
+from aws_cdk import ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import aws_athena as athena
 from aws_cdk import aws_budgets as budgets
+from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
+from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subs
+from aws_cdk import aws_sqs as sqs
 from aws_cdk import aws_ssm as ssm
 from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as tasks
 from constructs import Construct
 
-from infra.stacks.matchday_stack import STACK_NAME as MATCHDAY_STACK_NAME
-from infra.stacks.matchday_stack import STREAM_NAME
+from infra.stacks.names import (
+    ARCHIVE_BUCKET_PARAM,
+    ARCHIVE_RAW_PREFIX,
+    MATCH_STATE_TABLE_NAME,
+    MATCHDAY_STACK_NAME,
+    PROCESSOR_DLQ_NAME,
+    PROCESSOR_FUNCTION_NAME,
+    STREAM_NAME,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICES_DIR = REPO_ROOT / "services"
@@ -50,6 +66,45 @@ WATCHDOG_FUNCTION_NAME = "matchday-stack-watchdog"
 PUBLISHER_FUNCTION_NAME = "matchday-publisher"
 MATCH_CLOCK_NAME = "matchday-match-clock"
 BUDGET_NAME = "matchday-monthly"
+GOALS_RULE_NAME = "matchday-goals"
+GOALS_TOPIC_NAME = "matchday-goals"
+GOALS_LOG_GROUP_NAME = "/aws/events/matchday-goals"
+GOAL_SOURCE = "matchday.processor"  # same as services/processor/handler.py
+GOAL_DETAIL_TYPE = "MatchGoal"
+GLUE_DATABASE = "matchday"
+GLUE_TABLE = "raw_events"
+ATHENA_WORKGROUP = "matchday"
+ATHENA_RESULTS_PREFIX = "athena-results/"
+ATHENA_SCAN_LIMIT_BYTES = 100 * 1024 * 1024  # a match is about 1 MB; Athena bills at least 10 MB
+ARCHIVE_START_DATE = "2026-12-01"
+
+SHOTS_PER_TEAM_QUERY = f"""-- Shots and goals per team and match, from the raw archive.
+-- The archive is at-least-once (a replayed match is archived twice), so count distinct events.
+SELECT matchid,
+       team,
+       count(DISTINCT eventid) AS shots,
+       count(DISTINCT CASE WHEN details.outcome = 'Goal' THEN eventid END) AS goals
+FROM {GLUE_DATABASE}.{GLUE_TABLE}
+WHERE type = 'Shot' AND period < 5
+GROUP BY matchid, team
+ORDER BY matchid, shots DESC
+"""
+
+
+@jsii.implements(events.IRuleTarget)
+class _LogGroupTarget:
+    """EventBridge target: a log group, without CDK's custom resource for the policy."""
+
+    def __init__(self, stack: Stack, log_group: logs.LogGroup):
+        self._arn = stack.format_arn(
+            service="logs",
+            resource="log-group",
+            resource_name=log_group.log_group_name,
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+        )
+
+    def bind(self, _rule: events.IRule, _id: str | None = None) -> events.RuleTargetConfig:
+        return events.RuleTargetConfig(arn=self._arn)
 
 
 class CoreStack(Stack):
@@ -72,6 +127,14 @@ class CoreStack(Stack):
         self.match_bucket = self._add_match_bucket()
         self.publisher = self._add_publisher(self.match_bucket)
         self.match_clock = self._add_match_clock(self.publisher)
+        self.state_table = self._add_state_table()
+        self.processor_dlq = self._add_processor_dlq()
+        self.processor = self._add_processor(
+            self.match_bucket, self.state_table, self.processor_dlq
+        )
+        self.goals_rule = self._add_goal_rule(alert_email)
+        self.archive_bucket = self._add_archive_bucket()
+        self._add_athena(self.archive_bucket)
 
     def _powertools_layer(self) -> lambda_.ILayerVersion:
         """One layer reference for every function in the stack."""
@@ -289,3 +352,285 @@ class CoreStack(Stack):
         )
         CfnOutput(self, "MatchClockArn", value=machine.state_machine_arn)
         return machine
+
+    # --- Phase 3: processing, match state, goals and the archive -----------------------------
+
+    def _add_state_table(self) -> dynamodb.Table:
+        """One item per match (STATE) plus one per key event (EVENT#<seq>#<eventId>)."""
+        table = dynamodb.Table(
+            self,
+            "MatchState",
+            table_name=MATCH_STATE_TABLE_NAME,
+            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
+            # On-demand: no provisioned capacity billed per hour while idle.
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            encryption=dynamodb.TableEncryption.AWS_MANAGED,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        CfnOutput(self, "MatchStateTableName", value=table.table_name)
+        return table
+
+    def _add_processor_dlq(self) -> sqs.Queue:
+        """On-failure destination of the event source mapping: pointers to skipped records."""
+        queue = sqs.Queue(
+            self,
+            "ProcessorDlq",
+            queue_name=PROCESSOR_DLQ_NAME,
+            encryption=sqs.QueueEncryption.SQS_MANAGED,
+            enforce_ssl=True,
+            retention_period=Duration.days(14),
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        CfnOutput(self, "ProcessorDlqUrl", value=queue.queue_url)
+        return queue
+
+    def _add_processor(
+        self, bucket: s3.Bucket, table: dynamodb.Table, dlq: sqs.Queue
+    ) -> lambda_.Function:
+        fn = lambda_.Function(
+            self,
+            "Processor",
+            function_name=PROCESSOR_FUNCTION_NAME,
+            description="Reads the stream, keeps the match state, announces goals",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="services.processor.handler.lambda_handler",
+            code=lambda_.Code.from_asset(str(REPO_ROOT), exclude=SERVICES_PACKAGE_EXCLUDES),
+            layers=[self._powertools_layer()],
+            memory_size=256,
+            timeout=Duration.seconds(30),
+            tracing=lambda_.Tracing.ACTIVE,
+            log_group=self._log_group("ProcessorLogs", f"/aws/lambda/{PROCESSOR_FUNCTION_NAME}"),
+            environment={
+                "TABLE_NAME": table.table_name,
+                "MATCH_BUCKET": bucket.bucket_name,
+                "POWERTOOLS_SERVICE_NAME": "processor",
+                "POWERTOOLS_METRICS_NAMESPACE": "Matchday",
+                "POWERTOOLS_LOG_LEVEL": "INFO",
+            },
+        )
+        stream_arn = self.format_arn(
+            service="kinesis", resource="stream", resource_name=STREAM_NAME
+        )
+        # The event source mapping in MatchdayStack polls the stream with this role.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "kinesis:DescribeStream",
+                    "kinesis:DescribeStreamSummary",
+                    "kinesis:GetRecords",
+                    "kinesis:GetShardIterator",
+                    "kinesis:ListShards",
+                ],
+                resources=[stream_arn],
+            )
+        )
+        # Explicit item actions instead of grant_read_write_data: no batch or scan rights needed.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:Query",
+                ],
+                resources=[table.table_arn],
+            )
+        )
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:GetObject"], resources=[bucket.arn_for_objects("matches/*")]
+            )
+        )
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["events:PutEvents"],
+                resources=[
+                    self.format_arn(service="events", resource="event-bus", resource_name="default")
+                ],
+            )
+        )
+        # The on-failure destination is written with the function's role.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(actions=["sqs:SendMessage"], resources=[dlq.queue_arn])
+        )
+        CfnOutput(self, "ProcessorFunctionName", value=fn.function_name)
+        return fn
+
+    def _add_goal_rule(self, email: str) -> events.Rule:
+        """MatchGoal events go to a log group (timings) and to an email (the 'phone buzzes')."""
+        log_group = self._log_group("GoalLogs", GOALS_LOG_GROUP_NAME)
+        topic = sns.Topic(
+            self,
+            "GoalsTopic",
+            topic_name=GOALS_TOPIC_NAME,
+            display_name="Matchday goals",
+            enforce_ssl=True,
+        )
+        topic.add_subscription(subs.EmailSubscription(email))
+
+        detail = events.EventField.from_path
+        message = events.RuleTargetInput.from_text(
+            f"Goal! {detail('$.detail.team')} scores at {detail('$.detail.matchClock')}"
+            f" ({detail('$.detail.player')}). {detail('$.detail.homeTeam')}"
+            f" {detail('$.detail.score.home')}-{detail('$.detail.score.away')}"
+            f" {detail('$.detail.awayTeam')}."
+        )
+        rule = events.Rule(
+            self,
+            "GoalRule",
+            rule_name=GOALS_RULE_NAME,
+            description="MatchGoal events from the processor",
+            event_pattern=events.EventPattern(source=[GOAL_SOURCE], detail_type=[GOAL_DETAIL_TYPE]),
+            targets=[_LogGroupTarget(self, log_group), targets.SnsTopic(topic, message=message)],
+        )
+        # The log group lets EventBridge write to it. CDK's CloudWatchLogGroup target would do
+        # this with a custom-resource Lambda; a plain resource policy needs no extra function.
+        logs.ResourcePolicy(
+            self,
+            "GoalLogsPolicy",
+            resource_policy_name="matchday-goals-from-eventbridge",
+            policy_statements=[
+                iam.PolicyStatement(
+                    principals=[
+                        iam.ServicePrincipal("events.amazonaws.com"),
+                        iam.ServicePrincipal("delivery.logs.amazonaws.com"),
+                    ],
+                    actions=["logs:CreateLogStream", "logs:PutLogEvents"],
+                    resources=[log_group.log_group_arn],
+                )
+            ],
+        )
+        CfnOutput(self, "GoalsTopicArn", value=topic.topic_arn)
+        CfnOutput(self, "GoalsLogGroupName", value=log_group.log_group_name)
+        return rule
+
+    def _add_archive_bucket(self) -> s3.Bucket:
+        """Raw stream archive (Firehose, raw/dt=YYYY-MM-DD/) and Athena query results."""
+        bucket = s3.Bucket(
+            self,
+            "ArchiveBucket",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            object_ownership=s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+            lifecycle_rules=[
+                s3.LifecycleRule(
+                    id="expire-athena-results",
+                    prefix=ATHENA_RESULTS_PREFIX,
+                    expiration=Duration.days(30),
+                )
+            ],
+            # Same as the match bucket: empty it before destroying CoreStack (setup guide).
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        # MatchdayStack's Firehose reads the name from here at deploy time: no export, and
+        # no account ID baked into a fixed bucket name.
+        ssm.StringParameter(
+            self,
+            "ArchiveBucketNameParam",
+            parameter_name=ARCHIVE_BUCKET_PARAM,
+            string_value=bucket.bucket_name,
+            description="Archive bucket of the Matchday Firehose delivery stream",
+        )
+        CfnOutput(self, "ArchiveBucketName", value=bucket.bucket_name)
+        return bucket
+
+    def _add_athena(self, bucket: s3.Bucket) -> None:
+        database = glue.CfnDatabase(
+            self,
+            "GlueDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=GLUE_DATABASE, description="Matchday in the Cloud: raw event archive"
+            ),
+        )
+        raw_location = f"s3://{bucket.bucket_name}/{ARCHIVE_RAW_PREFIX}"
+        column = glue.CfnTable.ColumnProperty
+        details = (
+            "struct<outcome:string,bodypart:string,shottype:string,technique:string,"
+            "card:string,statsbombxg:double,recipient:string,replacement:string>"
+        )
+        table = glue.CfnTable(
+            self,
+            "RawEventsTable",
+            catalog_id=self.account,
+            database_name=GLUE_DATABASE,
+            table_input=glue.CfnTable.TableInputProperty(
+                name=GLUE_TABLE,
+                description="Every record of the stream, as Firehose archived it (JSON lines)",
+                table_type="EXTERNAL_TABLE",
+                parameters={
+                    "classification": "json",
+                    "compressionType": "gzip",
+                    # Partition projection: Athena computes the dt partitions itself, so no
+                    # crawler (billed per DPU-hour) and no MSCK REPAIR are needed.
+                    "projection.enabled": "true",
+                    "projection.dt.type": "date",
+                    "projection.dt.format": "yyyy-MM-dd",
+                    "projection.dt.range": f"{ARCHIVE_START_DATE},NOW",
+                    "projection.dt.interval": "1",
+                    "projection.dt.interval.unit": "DAYS",
+                    "storage.location.template": raw_location + "dt=${dt}/",
+                },
+                partition_keys=[column(name="dt", type="string")],
+                storage_descriptor=glue.CfnTable.StorageDescriptorProperty(
+                    location=raw_location,
+                    input_format="org.apache.hadoop.mapred.TextInputFormat",
+                    output_format="org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat",
+                    serde_info=glue.CfnTable.SerdeInfoProperty(
+                        serialization_library="org.openx.data.jsonserde.JsonSerDe",
+                        # A poisoned record becomes a row of nulls instead of failing the query.
+                        parameters={"ignore.malformed.json": "true"},
+                    ),
+                    columns=[
+                        column(name="eventid", type="string"),
+                        column(name="matchid", type="string"),
+                        column(name="seq", type="int"),
+                        column(name="matchclock", type="string"),
+                        column(name="period", type="int"),
+                        column(name="type", type="string"),
+                        column(name="team", type="string"),
+                        column(name="player", type="string"),
+                        column(name="location", type="array<double>"),
+                        column(name="details", type=details),
+                        column(name="emittedat", type="string"),
+                    ],
+                ),
+            ),
+        )
+        table.node.add_dependency(database)
+
+        workgroup = athena.CfnWorkGroup(
+            self,
+            "AthenaWorkGroup",
+            name=ATHENA_WORKGROUP,
+            description="Matchday queries; results expire after 30 days",
+            recursive_delete_option=True,
+            work_group_configuration=athena.CfnWorkGroup.WorkGroupConfigurationProperty(
+                enforce_work_group_configuration=True,
+                # Guardrail: a query that would scan more than 100 MB is cancelled.
+                bytes_scanned_cutoff_per_query=ATHENA_SCAN_LIMIT_BYTES,
+                publish_cloud_watch_metrics_enabled=False,
+                result_configuration=athena.CfnWorkGroup.ResultConfigurationProperty(
+                    output_location=f"s3://{bucket.bucket_name}/{ATHENA_RESULTS_PREFIX}",
+                    encryption_configuration=athena.CfnWorkGroup.EncryptionConfigurationProperty(
+                        encryption_option="SSE_S3"
+                    ),
+                ),
+            ),
+        )
+        query = athena.CfnNamedQuery(
+            self,
+            "ShotsPerTeamQuery",
+            name="Shots per team",
+            description="Phase 3 check: shots and goals per team from the raw archive",
+            database=GLUE_DATABASE,
+            work_group=ATHENA_WORKGROUP,
+            query_string=SHOTS_PER_TEAM_QUERY,
+        )
+        query.node.add_dependency(workgroup)
+        query.node.add_dependency(table)
+        CfnOutput(self, "AthenaWorkGroupName", value=ATHENA_WORKGROUP)
+        CfnOutput(self, "ShotsQueryId", value=query.attr_named_query_id)

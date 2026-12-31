@@ -1,0 +1,265 @@
+"""Processor Lambda: idempotent match state, goals on EventBridge, poisoned records (moto)."""
+
+import base64
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import boto3
+import pytest
+from aws_lambda_powertools.utilities.batch.exceptions import BatchProcessingError
+from moto import mock_aws
+
+from services.common.envelope import Envelope
+from services.processor import handler
+from services.processor.handler import Processor
+from services.processor.state import MatchStateStore
+
+REGION = "eu-central-1"
+BUCKET = "match-bucket"
+TABLE = "matchday-match-state"
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "match_small.json"
+MATCH_ID = "3895232"
+NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+
+
+@dataclass
+class FakeContext:
+    function_name: str = "matchday-processor"
+    memory_limit_in_mb: int = 256
+    invoked_function_arn: str = f"arn:aws:lambda:{REGION}:123456789012:function:matchday-processor"
+    aws_request_id: str = "test-request-id"
+
+
+class FakeEvents:
+    """Records PutEvents entries; can be told to reject the next N calls."""
+
+    def __init__(self):
+        self.entries: list[dict] = []
+        self.reject = 0
+
+    def put_events(self, Entries):
+        if self.reject:
+            self.reject -= 1
+            return {"FailedEntryCount": 1, "Entries": [{"ErrorCode": "InternalFailure"}]}
+        self.entries.extend(Entries)
+        return {"FailedEntryCount": 0, "Entries": [{"EventId": "x"} for _ in Entries]}
+
+    def goals(self) -> list[dict]:
+        return [json.loads(entry["Detail"]) for entry in self.entries]
+
+
+def fixture_envelopes() -> list[Envelope]:
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    return [Envelope.from_dict(item) for item in data["events"]]
+
+
+def kinesis_record(data: bytes, sequence: int) -> dict:
+    return {
+        "eventSource": "aws:kinesis",
+        "eventVersion": "1.0",
+        "eventID": f"shardId-000000000000:{sequence}",
+        "eventName": "aws:kinesis:record",
+        "awsRegion": REGION,
+        "eventSourceARN": f"arn:aws:kinesis:{REGION}:123456789012:stream/matchday-events",
+        "kinesis": {
+            "kinesisSchemaVersion": "1.0",
+            "partitionKey": MATCH_ID,
+            "sequenceNumber": str(sequence),
+            "data": base64.b64encode(data).decode(),
+            "approximateArrivalTimestamp": 1767182400.0,
+        },
+    }
+
+
+def batch(payloads: list[bytes], first_sequence: int = 1000) -> dict:
+    return {"Records": [kinesis_record(p, first_sequence + i) for i, p in enumerate(payloads)]}
+
+
+def envelope_bytes(envelope: Envelope) -> bytes:
+    return (envelope.to_json() + "\n").encode()
+
+
+def batches_of(envelopes: list[Envelope], size: int = 10) -> list[dict]:
+    payloads = [envelope_bytes(e) for e in envelopes]
+    return [batch(payloads[i : i + size], 1000 + i) for i in range(0, len(payloads), size)]
+
+
+@pytest.fixture
+def aws():
+    with mock_aws():
+        s3 = boto3.client("s3", region_name=REGION)
+        s3.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})
+        s3.put_object(Bucket=BUCKET, Key=f"matches/{MATCH_ID}.json", Body=FIXTURE.read_bytes())
+        dynamodb = boto3.client("dynamodb", region_name=REGION)
+        dynamodb.create_table(
+            TableName=TABLE,
+            KeySchema=[
+                {"AttributeName": "pk", "KeyType": "HASH"},
+                {"AttributeName": "sk", "KeyType": "RANGE"},
+            ],
+            AttributeDefinitions=[
+                {"AttributeName": "pk", "AttributeType": "S"},
+                {"AttributeName": "sk", "AttributeType": "S"},
+            ],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        yield s3, dynamodb
+
+
+@pytest.fixture
+def events():
+    return FakeEvents()
+
+
+@pytest.fixture
+def processor(aws, events):
+    s3, dynamodb = aws
+    return Processor(
+        store=MatchStateStore(dynamodb, TABLE),
+        s3=s3,
+        events=events,
+        bucket=BUCKET,
+        now=lambda: NOW,
+    )
+
+
+def run_match(processor: Processor, envelopes: list[Envelope]) -> list[dict]:
+    return [processor.process(b, FakeContext()) for b in batches_of(envelopes)]
+
+
+def all_items(dynamodb) -> list[dict]:
+    items = dynamodb.scan(TableName=TABLE)["Items"]
+    return sorted(items, key=lambda item: item["sk"]["S"])
+
+
+def test_full_match_gives_the_official_score_and_counts(processor):
+    responses = run_match(processor, fixture_envelopes())
+    assert all(r == {"batchItemFailures": []} for r in responses)
+
+    state = processor.store.read_state(MATCH_ID)
+    assert (state["homeTeam"], state["awayTeam"]) == ("Bayer Leverkusen", "Bayern Munich")
+    assert (state["homeGoals"], state.get("awayGoals", 0)) == (3, 0)
+    envelopes = fixture_envelopes()
+    shots = {"Bayer Leverkusen": 0, "Bayern Munich": 0}
+    for e in envelopes:
+        if e.type == "Shot":
+            shots[e.team] += 1
+    assert state["homeShots"] == shots["Bayer Leverkusen"]
+    assert state["awayShots"] == shots["Bayern Munich"]
+    assert state["homeShotsOnTarget"] >= state["homeGoals"]
+    assert state["status"] == "Full time"
+    last = max(envelopes, key=lambda e: e.seq)
+    assert (state["lastSeq"], state["matchClock"], state["period"]) == (
+        last.seq,
+        last.match_clock,
+        last.period,
+    )
+    assert state["keyEvents"] == len(envelopes)  # the fixture holds only key events
+
+
+def test_replaying_the_same_match_twice_gives_the_same_final_state(processor, aws, events):
+    _, dynamodb = aws
+    envelopes = fixture_envelopes()
+    run_match(processor, envelopes)
+    first = all_items(dynamodb)
+
+    run_match(processor, envelopes)
+    assert all_items(dynamodb) == first
+    assert processor.stats.duplicates > 0
+    # Three goals in total, each announced exactly once across both replays.
+    assert [g["score"] for g in events.goals()] == [
+        {"home": 1, "away": 0},
+        {"home": 2, "away": 0},
+        {"home": 3, "away": 0},
+    ]
+
+
+def test_goal_event_carries_who_when_and_the_score(processor, events):
+    run_match(processor, fixture_envelopes())
+    first_goal = events.entries[0]
+    assert first_goal["Source"] == "matchday.processor"
+    assert first_goal["DetailType"] == "MatchGoal"
+    assert first_goal["EventBusName"] == "default"
+    detail = events.goals()[0]
+    assert detail["matchId"] == MATCH_ID
+    assert detail["team"] == "Bayer Leverkusen"
+    assert detail["side"] == "home"
+    assert detail["homeTeam"] == "Bayer Leverkusen"
+    assert detail["ownGoal"] is False
+    assert detail["processedAt"] == "2026-12-31T12:00:00.000Z"
+
+
+def test_goal_is_announced_again_if_eventbridge_failed_the_first_time(processor, events):
+    goal = next(e for e in fixture_envelopes() if e.details.get("outcome") == "Goal")
+    events.reject = 1
+    # The transaction committed, the announcement failed. A batch in which every record failed
+    # makes the whole invocation fail, so Lambda retries it.
+    with pytest.raises(BatchProcessingError):
+        processor.process(batch([envelope_bytes(goal)]), FakeContext())
+    assert events.entries == []
+
+    # The retry finds a duplicate without goalPublished and sends it, once.
+    assert processor.process(batch([envelope_bytes(goal)]), FakeContext()) == {
+        "batchItemFailures": []
+    }
+    assert len(events.entries) == 1
+    processor.process(batch([envelope_bytes(goal)]), FakeContext())
+    assert len(events.entries) == 1
+    assert processor.store.read_state(MATCH_ID)["homeGoals"] == 1
+
+
+def test_poisoned_record_is_reported_and_the_rest_of_the_batch_is_applied(processor):
+    envelopes = fixture_envelopes()[:6]
+    payloads = [envelope_bytes(e) for e in envelopes]
+    payloads.insert(3, b'{"matchId": "3895232", "hello": "not an envelope"}')
+    payloads.insert(5, b"\xff\xfe not even utf-8")
+    response = processor.process(batch(payloads), FakeContext())
+    assert response == {
+        "batchItemFailures": [{"itemIdentifier": "1003"}, {"itemIdentifier": "1005"}]
+    }
+    assert processor.stats.processed == 6
+    assert processor.store.read_state(MATCH_ID)["keyEvents"] == 6
+
+
+def test_unknown_match_fails_only_that_record(processor):
+    envelopes = fixture_envelopes()[:2]
+    stranger = Envelope.from_dict({**envelopes[0].to_dict(), "matchId": "999", "eventId": "z"})
+    response = processor.process(
+        batch(
+            [envelope_bytes(envelopes[0]), envelope_bytes(stranger), envelope_bytes(envelopes[1])]
+        ),
+        FakeContext(),
+    )
+    assert response == {"batchItemFailures": [{"itemIdentifier": "1001"}]}
+
+
+def test_clock_never_moves_backwards(processor):
+    envelopes = sorted(fixture_envelopes(), key=lambda e: e.seq)
+    processor.process(batch([envelope_bytes(envelopes[-1])]), FakeContext())
+    processor.process(batch([envelope_bytes(envelopes[0])]), FakeContext())
+    state = processor.store.read_state(MATCH_ID)
+    assert state["lastSeq"] == envelopes[-1].seq
+    assert state["matchClock"] == envelopes[-1].match_clock
+
+
+def test_last_events_are_newest_first(processor):
+    run_match(processor, fixture_envelopes())
+    last = processor.store.last_events(MATCH_ID, limit=5)
+    seqs = [item["seq"] for item in last]
+    assert seqs == sorted(seqs, reverse=True)
+    assert len(seqs) == 5
+
+
+def test_lambda_handler_builds_clients_from_the_environment(aws, monkeypatch, events):
+    monkeypatch.setenv("TABLE_NAME", TABLE)
+    monkeypatch.setenv("MATCH_BUCKET", BUCKET)
+    monkeypatch.setattr(handler, "_processor", None)
+    built = handler.build_processor()
+    built.events = events
+    monkeypatch.setattr(handler, "build_processor", lambda: built)
+    goal = next(e for e in fixture_envelopes() if e.details.get("outcome") == "Goal")
+    response = handler.lambda_handler(batch([envelope_bytes(goal)]), FakeContext())
+    assert response == {"batchItemFailures": []}
+    assert len(events.entries) == 1

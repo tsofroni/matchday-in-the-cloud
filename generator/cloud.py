@@ -203,3 +203,210 @@ def tail(
     except KeyboardInterrupt:
         print("\nTail stopped.", file=out)
     return result
+
+
+# --- Phase 3: match state, poisoned records, the DLQ and Athena ------------------------------
+
+
+def require_output(outputs: dict[str, str], key: str) -> str:
+    if key not in outputs:
+        raise CloudError(f"{CORE_STACK} has no output {key}: run make core-up (Phase 3)")
+    return outputs[key]
+
+
+def match_items(dynamodb, table: str, match_id: str) -> list[dict]:
+    """Every item of one match (STATE and EVENT#...), in key order, as plain Python values."""
+    from services.processor.state import from_dynamo, match_pk, to_dynamo
+
+    kwargs = {
+        "TableName": table,
+        "KeyConditionExpression": "pk = :pk",
+        "ExpressionAttributeValues": to_dynamo({":pk": match_pk(match_id)}),
+        "ConsistentRead": True,
+    }
+    items: list[dict] = []
+    while True:
+        page = dynamodb.query(**kwargs)
+        items.extend(from_dynamo(item) for item in page["Items"])
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def state_fingerprint(items: list[dict]) -> str:
+    """Short hash of everything stored for a match: equal after two replays = same final state."""
+    import hashlib
+    import json
+
+    text = json.dumps(items, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def format_state(items: list[dict], last: int = 5) -> list[str]:
+    state = next((item for item in items if item["sk"] == "STATE"), None)
+    if state is None:
+        return ["No state yet for this match: is MatchdayStack up and did a replay run?"]
+
+    def count(side: str, name: str) -> int:
+        return int(state.get(f"{side}{name}", 0))
+
+    home, away = state.get("homeTeam", "home"), state.get("awayTeam", "away")
+    lines = [
+        f"{home} {count('home', 'Goals')}-{count('away', 'Goals')} {away}   "
+        f"{state.get('status', '?')}, clock {state.get('matchClock', '?')}, "
+        f"period {state.get('period', '?')}",
+        f"shots (on target): {count('home', 'Shots')} ({count('home', 'ShotsOnTarget')}) - "
+        f"{count('away', 'Shots')} ({count('away', 'ShotsOnTarget')})",
+        f"cards yellow/red:  {count('home', 'YellowCards')}/{count('home', 'RedCards')} - "
+        f"{count('away', 'YellowCards')}/{count('away', 'RedCards')}",
+        f"key events stored: {state.get('keyEvents', 0)}, last seq {state.get('lastSeq', '?')}",
+    ]
+    events = [item for item in items if item["sk"].startswith("EVENT#")][-last:]
+    if events:
+        lines.append(f"last {len(events)} key events:")
+        for event in reversed(events):
+            outcome = event.get("details", {}).get("outcome") or event.get("details", {}).get(
+                "card", ""
+            )
+            goal = "  GOAL" if event.get("isGoal") else ""
+            lines.append(
+                f"  {event['matchClock']:>6}  {event['type']:<14} {event['team']:<18} "
+                f"{event.get('player') or '':<24} {outcome}{goal}".rstrip()
+            )
+    lines.append(f"fingerprint: {state_fingerprint(items)}")
+    return lines
+
+
+def reset_state(dynamodb, table: str, match_id: str) -> int:
+    """Delete every item of one match, for a fresh demo. Returns the number deleted."""
+    from services.processor.state import to_dynamo
+
+    items = match_items(dynamodb, table, match_id)
+    for start in range(0, len(items), 25):
+        requests = [
+            {"DeleteRequest": {"Key": to_dynamo({"pk": item["pk"], "sk": item["sk"]})}}
+            for item in items[start : start + 25]
+        ]
+        pending = {table: requests}
+        while pending:
+            pending = dynamodb.batch_write_item(RequestItems=pending).get("UnprocessedItems")
+    return len(items)
+
+
+POISON = {"matchId": "", "hello": "I am not an event envelope"}
+
+
+def put_poison(kinesis, match_id: str, stream_name: str = STREAM_NAME) -> str:
+    """One record the processor cannot read, on the match's partition key. Returns its seq no."""
+    import json
+
+    data = json.dumps({**POISON, "matchId": match_id}) + "\n"
+    response = kinesis.put_record(
+        StreamName=stream_name, Data=data.encode("utf-8"), PartitionKey=match_id
+    )
+    return response["SequenceNumber"]
+
+
+@dataclass
+class DlqEntry:
+    """One on-failure message: the pointer Lambda sent, and the records it points to."""
+
+    condition: str
+    attempts: int
+    shard_id: str
+    start: str
+    end: str
+    batch_size: int
+    records: list[bytes] = field(default_factory=list)
+
+
+def read_dlq(sqs, queue_url: str, kinesis, *, max_messages: int = 10) -> list[DlqEntry]:
+    """Read the DLQ (without deleting) and fetch the records each message points to.
+
+    The on-failure destination of a Kinesis event source mapping receives only metadata: the
+    shard and the first and last sequence number of the failed batch. The data stays in the
+    stream, so it can be read back only while the stream (24 h retention) still exists.
+    """
+    import json
+
+    response = sqs.receive_message(
+        QueueUrl=queue_url, MaxNumberOfMessages=max_messages, WaitTimeSeconds=1
+    )
+    entries = []
+    for message in response.get("Messages", []):
+        body = json.loads(message["Body"])
+        info = body["KinesisBatchInfo"]
+        entry = DlqEntry(
+            condition=body.get("requestContext", {}).get("condition", "?"),
+            attempts=int(body.get("requestContext", {}).get("approximateInvokeCount", 0)),
+            shard_id=info["shardId"],
+            start=info["startSequenceNumber"],
+            end=info["endSequenceNumber"],
+            batch_size=int(info["batchSize"]),
+        )
+        iterator = kinesis.get_shard_iterator(
+            StreamName=STREAM_NAME,
+            ShardId=entry.shard_id,
+            ShardIteratorType="AT_SEQUENCE_NUMBER",
+            StartingSequenceNumber=entry.start,
+        )["ShardIterator"]
+        records = kinesis.get_records(ShardIterator=iterator, Limit=entry.batch_size)["Records"]
+        entry.records = [
+            record["Data"] for record in records if int(record["SequenceNumber"]) <= int(entry.end)
+        ]
+        entries.append(entry)
+    return entries
+
+
+@dataclass
+class QueryResult:
+    columns: list[str]
+    rows: list[list[str]]
+    scanned_bytes: int
+    runtime_ms: int
+
+
+def run_named_query(
+    athena,
+    query_id: str,
+    workgroup: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    timeout: float = 120.0,
+) -> QueryResult:
+    named = athena.get_named_query(NamedQueryId=query_id)["NamedQuery"]
+    execution_id = athena.start_query_execution(
+        QueryString=named["QueryString"],
+        QueryExecutionContext={"Database": named["Database"]},
+        WorkGroup=workgroup,
+    )["QueryExecutionId"]
+    waited = 0.0
+    while True:
+        execution = athena.get_query_execution(QueryExecutionId=execution_id)["QueryExecution"]
+        state = execution["Status"]["State"]
+        if state == "SUCCEEDED":
+            break
+        if state in ("FAILED", "CANCELLED"):
+            reason = execution["Status"].get("StateChangeReason", "no reason given")
+            raise CloudError(f"Athena query {state.lower()}: {reason}")
+        if waited >= timeout:
+            raise CloudError(f"Athena query still {state} after {timeout:.0f} s")
+        sleep(1.0)
+        waited += 1.0
+    results = athena.get_query_results(QueryExecutionId=execution_id)["ResultSet"]["Rows"]
+    table = [[cell.get("VarCharValue", "") for cell in row["Data"]] for row in results]
+    stats = execution.get("Statistics", {})
+    return QueryResult(
+        columns=table[0] if table else [],
+        rows=table[1:],
+        scanned_bytes=int(stats.get("DataScannedInBytes", 0)),
+        runtime_ms=int(stats.get("TotalExecutionTimeInMillis", 0)),
+    )
+
+
+def format_table(columns: list[str], rows: list[list[str]]) -> list[str]:
+    widths = [max(len(str(v)) for v in [c, *(r[i] for r in rows)]) for i, c in enumerate(columns)]
+    line = "  ".join(f"{c:<{w}}" for c, w in zip(columns, widths, strict=True))
+    out = [line, "  ".join("-" * w for w in widths)]
+    out += ["  ".join(f"{v:<{w}}" for v, w in zip(r, widths, strict=True)) for r in rows]
+    return [row.rstrip() for row in out]

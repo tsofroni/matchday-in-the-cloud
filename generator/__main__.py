@@ -1,4 +1,4 @@
-"""Command line: python -m generator {matches,convert,stats,replay,upload,cloud-replay,tail}.
+"""Command line: python -m generator <command>, see --help.
 
 Examples (local, no AWS):
   python -m generator matches
@@ -9,6 +9,11 @@ In the cloud (Phase 2, needs AWS_PROFILE):
   python -m generator upload --match 3895232          CoreStack only, free
   python -m generator cloud-replay --match 3895232 --speed 10   needs MatchdayStack
   python -m generator tail --match 3895232            second terminal, prints the stream
+Phase 3 (needs AWS_PROFILE):
+  python -m generator state --match 3895232           match state from DynamoDB, fingerprint
+  python -m generator poison --match 3895232          put one unreadable record on the stream
+  python -m generator dlq                             failed batches and the records they point to
+  python -m generator shots                           Athena: shots per team from the archive
 """
 
 from __future__ import annotations
@@ -159,6 +164,74 @@ def cmd_tail(args: argparse.Namespace) -> int:
     return 0 if result.in_order else 1
 
 
+def cmd_state(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    outputs = cloud.core_outputs(cloud.client("cloudformation"))
+    table = cloud.require_output(outputs, "MatchStateTableName")
+    dynamodb = cloud.client("dynamodb")
+    if args.reset:
+        deleted = cloud.reset_state(dynamodb, table, args.match)
+        print(f"Deleted {deleted} items of match {args.match} from {table}.")
+        return 0
+    for line in cloud.format_state(cloud.match_items(dynamodb, table, args.match)):
+        print(line)
+    return 0
+
+
+def cmd_poison(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    kinesis = cloud.client("kinesis")
+    cloud.ensure_stream_active(kinesis)
+    sequence = cloud.put_poison(kinesis, args.match)
+    print(f"Put one poisoned record on {cloud.STREAM_NAME} (partition key {args.match}).")
+    print(f"Sequence number: {sequence}")
+    print("The processor retries it 3 times, then Lambda sends a pointer to the DLQ.")
+    print("Check in about a minute: make dlq")
+    return 0
+
+
+def cmd_dlq(_: argparse.Namespace) -> int:
+    from generator import cloud
+
+    outputs = cloud.core_outputs(cloud.client("cloudformation"))
+    queue_url = cloud.require_output(outputs, "ProcessorDlqUrl")
+    entries = cloud.read_dlq(cloud.client("sqs"), queue_url, cloud.client("kinesis"))
+    if not entries:
+        print("The DLQ is empty (messages that were read in the last 30 s are hidden briefly).")
+        return 0
+    for number, entry in enumerate(entries, 1):
+        print(
+            f"#{number}: {entry.condition} after {entry.attempts} invocations, "
+            f"{entry.batch_size} record(s) on {entry.shard_id}"
+        )
+        print(f"    sequence numbers {entry.start} .. {entry.end}")
+        for data in entry.records:
+            print(f"    data: {data.decode('utf-8', errors='replace').strip()}")
+    return 0
+
+
+def cmd_shots(_: argparse.Namespace) -> int:
+    from generator import cloud
+
+    outputs = cloud.core_outputs(cloud.client("cloudformation"))
+    result = cloud.run_named_query(
+        cloud.client("athena"),
+        cloud.require_output(outputs, "ShotsQueryId"),
+        cloud.require_output(outputs, "AthenaWorkGroupName"),
+    )
+    if not result.rows:
+        print("No shots in the archive yet: Firehose writes every 60 s, try again in a minute.")
+    for line in cloud.format_table(result.columns, result.rows):
+        print(line)
+    print(
+        f"Scanned {result.scanned_bytes / 1_000_000:.2f} MB in {result.runtime_ms} ms "
+        "(Athena bills at least 10 MB per query: $0.00005)."
+    )
+    return 0
+
+
 def _cloud_errors(func):
     def wrapper(args: argparse.Namespace) -> int:
         from generator.cloud import CloudError
@@ -255,6 +328,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="seconds without records after the final whistle before stopping (default 20)",
     )
     tail.set_defaults(func=_cloud_errors(cmd_tail))
+
+    state = sub.add_parser("state", help="the match state the processor stored (AWS)")
+    state.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
+    state.add_argument(
+        "--reset", action="store_true", help="delete the stored state of this match instead"
+    )
+    state.set_defaults(func=_cloud_errors(cmd_state))
+
+    poison = sub.add_parser("poison", help="put one unreadable record on the stream (AWS)")
+    poison.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
+    poison.set_defaults(func=_cloud_errors(cmd_poison))
+
+    sub.add_parser("dlq", help="show the processor's failed batches (AWS)").set_defaults(
+        func=_cloud_errors(cmd_dlq)
+    )
+    sub.add_parser("shots", help="Athena: shots per team from the archive (AWS)").set_defaults(
+        func=_cloud_errors(cmd_shots)
+    )
     return parser
 
 
