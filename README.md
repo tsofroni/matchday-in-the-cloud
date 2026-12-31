@@ -36,8 +36,8 @@ Two CDK stacks keep idle cost near zero:
 |---|---|---|
 | 0 | Setup and guardrails | ✅ done (CoreStack deployed, alerts tested) |
 | 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
-| 2 | Ingestion and the match clock | 🚧 built, cloud replay pending ([ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
-| 3 | Processing and match state | |
+| 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
+| 3 | Processing and match state | next |
 | 4 | The xG model | |
 | 5 | The live fan page | |
 | 6 | Limits, costs and lessons | |

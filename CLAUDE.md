@@ -58,4 +58,4 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - At the end of each session, add two exam-style questions about the decisions made to docs/exam-notes.md, and save screenshots and numbers for later posts to docs/posts/.
 
 ## Current phase
-Phase 2 – ingestion and the match clock. Phase 0 done on 2026-12-17, Phase 1 done on 2026-12-30. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)
+Phase 3 – processing and match state. Phase 0 done on 2026-12-17, Phase 1 on 2026-12-30, Phase 2 on 2026-12-31. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)
