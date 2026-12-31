@@ -94,3 +94,37 @@ keeps `PutRecords` (one call per match minute), retries only the failed records,
 number in every envelope. The consumer checks `seq` and reports out-of-order records, and the Phase 3
 processor will sort or ignore by it.
 </details>
+
+## Phase 3 – Processing and match state (2026-12-31)
+
+**Q1. A Lambda function reads a Kinesis stream through an event source mapping with an SQS on-failure
+destination. After the retries are used up for a record, what arrives in the SQS queue?**
+
+- A. The failed record's data, base64-encoded
+- B. The whole batch, including the records that succeeded
+- C. Metadata only: the shard ID and the first and last sequence number of the failed batch
+- D. Nothing; Kinesis keeps the record and retries it until it expires
+
+<details><summary>Answer</summary>
+
+**C.** For stream sources (Kinesis, DynamoDB Streams), the on-failure destination receives a pointer
+to the failed batch, not its data. The data stays in the stream and can be read back with
+`GetShardIterator` (`AT_SEQUENCE_NUMBER`) only while the stream keeps it: 24 hours here. So a DLQ for a
+stream is a to-do list, not a backup. Unlike for SQS sources, the record is not moved: the shard
+skips past it so that later records are not blocked.
+</details>
+
+**Q2. The processor must count each goal once, even when a batch is retried or the match is replayed.
+Why does it use `TransactWriteItems` (a conditional `Put` of an event item plus an `Update` of the
+counters) instead of a conditional `PutItem` followed by a separate `UpdateItem`?**
+
+<details><summary>Answer</summary>
+
+With two separate calls, the function can fail between them. The marker exists but the counter was
+never increased, and the retry sees the marker and skips the event, so the goal is lost. In a
+transaction, both writes happen or neither does: if the condition `attribute_not_exists(pk)` fails
+(a duplicate), the counter update is cancelled too. That gives exactly-once state on top of
+at-least-once delivery. The price is twice the write units for those items. That is acceptable
+because only about 150 key events per match go through it; passes only move the clock, once per
+batch.
+</details>

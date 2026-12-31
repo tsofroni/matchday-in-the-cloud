@@ -72,6 +72,6 @@ own, and every session would wait for a Lambda and a state machine to be created
   execution. Nothing keeps running or billing.
 - Phase 3 adds stream consumers (processor Lambda, Firehose). Whatever is bound to the stream
   (event source mapping, Firehose delivery stream) must be created and deleted together with it, in
-  MatchdayStack; the processor function itself can stay in CoreStack.
+  MatchdayStack; the processor function itself can stay in CoreStack. Done in ADR 0004.
 - Destroying CoreStack at the end of the project needs an empty match bucket first (no auto-delete
   helper, which would add a Lambda with wildcard S3 permissions).

@@ -262,13 +262,17 @@ are free while idle and live in CoreStack. See ADR 0003.)
 - Firehose from Kinesis to S3 with date partitions, and a Glue table for Athena.
 - Test: processing the fixture twice gives the same final state; a malformed record goes to the DLQ.
 
+(Built as planned, with details in ADR 0004: the event source mapping and Firehose live in MatchdayStack
+next to the stream; idempotency uses conditional DynamoDB transactions for key events; MatchGoal goes to a
+log group and an email.)
+
 **Phase 4.**
 - `model/train_xg.ipynb`: all StatsBomb open-data shots, features (distance, angle, body part, shot type,
   header), scikit-learn logistic regression, Brier score and log loss, calibration vs `shot_statsbomb_xg`.
 - Export intercept and coefficients to `model/xg_model.json`; no pickle files.
 - `services/common/xg.py`: pure Python xG from an envelope and the JSON coefficients; tests for 5 known shots.
 - Processor adds xg to every shot event and keeps running xG totals per team.
-- Feature engineering choices in `docs/adr/0004-xg-model.md`.
+- Feature engineering choices in `docs/adr/0005-xg-model.md` (0004 is Phase 3).
 
 **Phase 5.**
 - AppSync Events API in CoreStack with namespace `matches`; the processor publishes each enriched event to

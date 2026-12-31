@@ -18,8 +18,10 @@ What Phase 0 deploys (CoreStack, all near-zero cost, nothing billed per hour):
 | Lambda `matchday-stack-watchdog` + hourly EventBridge rule | Emails you if MatchdayStack is left running > 6 h | Free tier (720 runs/month) |
 | CloudWatch log group (7-day retention) | Watchdog logs | Cents at most |
 
-MatchdayStack holds the only resource billed per hour (the Kinesis stream, from Phase 2). Deploy it
-only for a replay session, as described in [Phase 2](#phase-2--the-match-clock-in-the-cloud).
+MatchdayStack holds the only resource billed per hour (the Kinesis stream, from Phase 2) and, from
+Phase 3, the two consumers bound to it. Deploy it only for a replay session, as described in
+[Phase 2](#phase-2--the-match-clock-in-the-cloud) and
+[Phase 3](#phase-3--processing-match-state-and-the-archive).
 
 ---
 
@@ -262,13 +264,15 @@ milestone.
 - **After every session from Phase 2 on:** `make matchday-down BUDGET_EMAIL=you@example.com`.
   The watchdog emails you if MatchdayStack is still up after 6 hours.
 - **Check the stacks:** `aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE`.
-- **Remove everything** (end of the project). The match bucket must be empty before CoreStack can be
-  deleted:
+- **Remove everything** (end of the project). The match bucket and, from Phase 3, the archive bucket
+  must be empty before CoreStack can be deleted:
 
   ```powershell
   make matchday-down BUDGET_EMAIL=you@example.com
-  $bucket = aws cloudformation describe-stacks --stack-name CoreStack --query "Stacks[0].Outputs[?OutputKey=='MatchBucketName'].OutputValue" --output text
-  aws s3 rm "s3://$bucket" --recursive
+  foreach ($key in "MatchBucketName", "ArchiveBucketName") {
+    $bucket = aws cloudformation describe-stacks --stack-name CoreStack --query "Stacks[0].Outputs[?OutputKey=='$key'].OutputValue" --output text
+    if ($bucket -and $bucket -ne "None") { aws s3 rm "s3://$bucket" --recursive }
+  }
   npx --yes aws-cdk@2.1151.0 destroy CoreStack -c budgetEmail=you@example.com
   ```
 
@@ -486,6 +490,254 @@ stream bills from the moment step 2 finishes until step 6 finishes.
 
 ---
 
+## Phase 3 — Processing, match state and the archive
+
+Phase 3 adds the consumers of the stream:
+
+- a **processor Lambda** that keeps the match state in DynamoDB and announces every goal on EventBridge,
+  which you see in a log group and as an email;
+- a **Firehose** archive in S3 that Athena queries.
+
+You check three things: a second replay changes nothing, a poisoned record ends in the DLQ while the
+match keeps playing, and Athena counts shots per team. As in Phase 2, there is a free part for today
+and a billed part for another day.
+
+### What gets billed, and what does not
+
+| Resource | Stack | Billed when | Cost for this project |
+|---|---|---|---|
+| Lambda `matchday-processor` | CoreStack | only when invoked | ~200 batches per replay, inside the always-free tier: $0 |
+| DynamoDB table `matchday-match-state` (on-demand) | CoreStack | per read and write, plus storage | ~1,000 write units per replay ≈ $0.002; storage of ~150 small items per match: $0 |
+| SQS queue `matchday-processor-dlq` | CoreStack | per request | a handful per session, inside the free tier (1M a month): $0 |
+| EventBridge rule `matchday-goals`, MatchGoal events | CoreStack | $1 per million custom events | 3 goals per replay: $0 |
+| SNS topic `matchday-goals` (email) | CoreStack | per email after 1,000 a month | 3 emails per replay: $0 |
+| Archive bucket, Glue database and table, Athena workgroup | CoreStack | storage, per TB scanned (Athena) | ~1 MB per replay; a query costs at least 10 MB = $0.00005 |
+| SSM parameter `/matchday/archive-bucket-name` | CoreStack | standard parameters are free | $0 |
+| Log groups (7 days) | both | per GB | a few KB per replay: $0 |
+| Event source mapping (stream → processor) | **MatchdayStack** | free; only the Lambda invocations bill | $0 |
+| Firehose `matchday-archive` | **MatchdayStack** | $0.033 per GB read from the stream, **no hourly fee** | ~1 MB per replay: < $0.001 |
+| **Kinesis stream `matchday-events`** | **MatchdayStack** | **every hour it exists** | **$0.018 per hour ≈ $0.43 a day ≈ $13 a month if forgotten** |
+
+Prices: AWS price list for eu-central-1, December 2026. **The stream is still the only resource billed by
+the hour.** The mapping and Firehose live in MatchdayStack because they cannot exist without the stream,
+so `make matchday-down` deletes them too. A one-hour session with two replays costs about $0.03.
+
+| Part | What you do | Billed? | Time |
+|---|---|---|---|
+| **A** (today) | Update CoreStack, confirm the goal email, check the console | No | ~20 min |
+| **B** (another day) | Deploy MatchdayStack, replay twice, poison a record, run Athena, screenshots, **tear down** | Yes, ~$0.03 | ~45 min |
+
+---
+
+### Part A — Deploy the free part (CoreStack update, no hourly cost)
+
+1. **Get the Phase 3 code** after the pull request is merged:
+
+   ```powershell
+   git switch main
+   git pull
+   .venv\Scripts\Activate.ps1
+   make install
+   make test
+   ```
+
+   (To try it before merging: `git fetch` and `git switch phase-3-processing`.)
+
+2. **Sign in and select the profile:**
+
+   ```powershell
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   ```
+
+3. **Review the diff:**
+
+   ```powershell
+   make diff BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected for **CoreStack**, additions only (the publisher and watchdog get a code update):
+
+   - `AWS::Lambda::Function` (Processor), its role and policy:
+     - Kinesis read actions on `stream/matchday-events`;
+     - `dynamodb:GetItem/PutItem/UpdateItem/Query` on the table;
+     - `s3:GetObject` on `matches/*`;
+     - `events:PutEvents` on `event-bus/default`;
+     - `sqs:SendMessage` on the DLQ;
+     - plus X-Ray.
+   - `AWS::DynamoDB::Table` (MatchState), `AWS::SQS::Queue` (ProcessorDlq) and its queue policy.
+   - `AWS::Events::Rule` (GoalRule), `AWS::SNS::Topic` (GoalsTopic) with an email subscription and a topic
+     policy, and `AWS::Logs::ResourcePolicy` for the goal log group.
+   - `AWS::S3::Bucket` (ArchiveBucket) and its bucket policy, `AWS::SSM::Parameter`.
+   - `AWS::Glue::Database`, `AWS::Glue::Table`, `AWS::Athena::WorkGroup`, `AWS::Athena::NamedQuery`.
+   - Two `AWS::Logs::LogGroup` with 7-day retention (processor, goals).
+
+   Expected for **MatchdayStack**: the stream, an `AWS::Lambda::EventSourceMapping`, an
+   `AWS::KinesisFirehose::DeliveryStream`, a role, a policy, a log group and a log stream.
+   **Do not deploy it today.**
+
+4. **Deploy CoreStack only:**
+
+   ```powershell
+   make core-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Answer `y` to the IAM question. New outputs include `MatchStateTableName`, `ProcessorDlqUrl`,
+   `ArchiveBucketName`, `AthenaWorkGroupName`, `ShotsQueryId` and `GoalsTopicArn`.
+
+5. **Confirm the goal email.** AWS sends "AWS Notification - Subscription Confirmation" for the topic
+   *Matchday goals* to your budget email. Click **Confirm subscription**, or the goal emails in Part B never
+   arrive.
+
+6. **Check in the console** (region Frankfurt):
+   - **Lambda → `matchday-processor`**: Python 3.13, arm64, Powertools layer. Under *Configuration →
+     Triggers* there is **no trigger yet**: the event source mapping comes with MatchdayStack.
+   - **DynamoDB → Tables → `matchday-match-state`**: capacity mode *On-demand*, no items.
+   - **SQS → `matchday-processor-dlq`**: 0 messages.
+   - **EventBridge → Rules → `matchday-goals`**: two targets, a log group and an SNS topic.
+   - **Athena → Query editor**: choose workgroup **matchday** (top right). Database `matchday`,
+     table `raw_events`. *Saved queries* holds "Shots per team".
+   - **Kinesis → Data streams** and **Amazon Data Firehose**: both **empty**.
+
+7. **Optional free check:** `make state MATCH=3895232` prints `No state yet for this match`, which shows
+   that the table is reachable.
+
+Part A is done. Nothing billed by the hour is running.
+
+---
+
+### Part B — Replay, poison, query (billed, about 45 minutes, tear down at the end)
+
+Plan one sitting and **run the teardown (step 10) before you close the laptop**. The stream bills
+from step 2 until step 10.
+
+1. **Start of the session:**
+
+   ```powershell
+   git pull
+   .venv\Scripts\Activate.ps1
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   ```
+
+2. **Deploy MatchdayStack. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Takes about 2 minutes (Firehose is the slow part). Check **Lambda → `matchday-processor` →
+   Triggers**: a Kinesis trigger on `matchday-events`, batch size 100, state *Enabled*.
+
+3. **First replay at 10x** with the tail in a second terminal (as in Phase 2):
+
+   ```powershell
+   # Terminal 2
+   make tail MATCH=3895232
+   # Terminal 1
+   make replay MATCH=3895232
+   ```
+
+   While it runs (about 11 minutes):
+   - **Goal emails** arrive, in the form `Goal! Bayer Leverkusen scores at MM:SS (player). Bayer
+     Leverkusen 1-0 Bayern Munich.` 📸 Screenshot one email; hide your address.
+   - **CloudWatch → Log groups → `/aws/events/matchday-goals`**: one entry per goal, the full MatchGoal
+     event with `emittedAt`, `processedAt` and `publishedAt`. 📸 Screenshot one, the "first second" of
+     the post.
+   - **DynamoDB → `matchday-match-state` → Explore table items**: the `STATE` item counts up.
+     📸 Screenshot it.
+
+4. **Read the state after the final whistle:**
+
+   ```powershell
+   make state MATCH=3895232
+   ```
+
+   Expected: `Bayer Leverkusen 3-0 Bayern Munich   Full time, ...`, shots and cards per side, the last
+   5 key events and a line `fingerprint: <12 characters>`. **Write the fingerprint down.**
+
+5. **Second replay at 60x, with a poisoned record in the middle.** Start it, wait about 30 seconds,
+   then put one unreadable record on the stream:
+
+   ```powershell
+   make replay MATCH=3895232 SPEED=60
+   # about 30 s later, in the second terminal:
+   make poison MATCH=3895232
+   ```
+
+   The replay takes about 2 minutes. The processor fails on the poisoned record, Lambda retries it
+   3 times, then sends a pointer to the DLQ and the match goes on. No goal emails arrive this time: the
+   goals are already stored, so the second replay announces nothing.
+
+6. **Same final state:**
+
+   ```powershell
+   make state MATCH=3895232
+   ```
+
+   The fingerprint must be **identical** to step 4. ✅ Done-when check 1.
+   📸 Screenshot both `make state` outputs.
+
+7. **The poisoned record in the DLQ:**
+
+   ```powershell
+   make dlq
+   ```
+
+   Expected: a line like `#1: RetryAttemptsExhausted after N invocations, 1 record(s) on
+   shardId-000000000000`, the sequence numbers, and
+   `data: {"matchId": "3895232", "hello": "I am not an event envelope"}`. Splitting the batch can leave a
+   few good records next to the poisoned one; they were already applied in the first attempt. The DLQ
+   message holds only the pointer; the command reads the data back from the stream.
+   ✅ Done-when check 2. 📸 Screenshot it, plus **SQS → `matchday-processor-dlq` → Send and receive
+   messages → Poll for messages** with the message body.
+   Optional: **CloudWatch → Metrics → Matchday → `RecordsFailed`** shows the failures.
+
+8. **Shots per team in Athena.** Firehose writes every 60 seconds, so wait a minute after the replay:
+
+   ```powershell
+   make shots
+   ```
+
+   Expected: one row per team, e.g. `3895232  Bayer Leverkusen  <shots>  3`. The shot counts match the
+   `make state` output: both replays are in the archive, but the query counts distinct events.
+   ✅ Done-when check 3. 📸 Screenshot it, or run the saved query "Shots per team" in the Athena console
+   (workgroup **matchday**) and screenshot the result.
+   Optional: **S3 → archive bucket → `raw/dt=.../`** shows the gzipped files.
+
+9. **Save the numbers** in `docs/posts/phase-3/notes.md`: the fingerprint, the DLQ output, the Athena
+   rows and data scanned, and the `EmitToProcessMs` metric (CloudWatch → Metrics → Matchday, statistic
+   *p95*).
+
+10. **Tear down. ⏱ Billing stops here.** Wait until step 8 has worked (Firehose loses data that is
+    still in its buffer when it is deleted), then:
+
+    ```powershell
+    make matchday-down BUDGET_EMAIL=you@example.com
+    aws kinesis list-streams --region eu-central-1
+    aws firehose list-delivery-streams --region eu-central-1
+    ```
+
+    Both lists must be empty. CoreStack stays: state, DLQ, archive and Athena keep working at no
+    hourly cost, so `make state`, `make dlq` and `make shots` still work tomorrow. `make dlq` shows
+    the pointer, but the record data is gone with the stream.
+
+#### When to tear down
+
+- **Always at the end of the session**, as soon as the checks and screenshots are done.
+- **Not in the 60 seconds after a replay**: Firehose flushes its buffer once a minute. Run `make shots`
+  first; when it shows rows, the archive is complete.
+- **Before a break of more than an hour.** Deploying again takes about 2 minutes.
+- **If something goes wrong mid-replay**, stop the execution in the Step Functions console, then run
+  `make matchday-down`.
+- **Safety net:** the watchdog emails you after 6 hours of MatchdayStack.
+- **For a fresh demo later:** `make reset-state MATCH=3895232` deletes the stored state of that match
+  (free, CoreStack only). Then the next replay sends the goal emails again.
+
+📸 Before closing: screenshots and numbers go to `docs/posts/phase-3/`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -507,3 +759,11 @@ stream bills from the moment step 2 finishes until step 6 finishes.
 | `make tail` shows nothing | It only shows new records: start it before `make replay`, or read the last 24 h with `python -m generator tail --match 3895232 --from-start` |
 | `make tail` reports `OUT OF ORDER` | Records were retried after throttling (see ADR 0003); note the count for the post |
 | No watchdog email | Subscription not confirmed (Step 6) or check the spam folder |
+| `make matchday-up` fails: `Parameters: [ssm:/matchday/archive-bucket-name] cannot be found` | CoreStack is older than Phase 3: run Phase 3 Part A, step 4 (`make core-up`) first |
+| `make matchday-up` fails on the event source mapping: function `matchday-processor` not found, or the role lacks permissions | Same cause: deploy the Phase 3 CoreStack first |
+| No goal emails | Confirm the *Matchday goals* subscription (Phase 3 Part A, step 5) and check spam. On a second replay no emails arrive by design: the goals are already stored (`make reset-state` for a fresh run) |
+| `make state` shows `No state yet` after a replay | Check **Lambda → `matchday-processor` → Monitor → Logs**: a `NoSuchKey` error means the match file is missing, so run `make upload MATCH=<id>`. Also check that the trigger is *Enabled* |
+| The fingerprint changed between two replays | Note it for the post and compare the two `make state` outputs. Something was counted twice or reset in between (`make reset-state`) |
+| `make dlq` says the DLQ is empty | The retries take up to a minute; try again. Messages read in the last 30 s are hidden briefly |
+| `make shots` prints no rows | Firehose writes every 60 s: wait a minute. Check **S3 → archive bucket → raw/**. Errors from Firehose land in `errors/` and in the log group `/aws/kinesisfirehose/matchday-archive` |
+| Athena: `Query exhausted resources` or `bytes scanned limit` | The workgroup cancels queries over 100 MB. The archive is about 1 MB per replay, so check the query filters |

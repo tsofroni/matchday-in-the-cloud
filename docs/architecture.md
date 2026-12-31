@@ -60,11 +60,14 @@ flowchart LR
 
 ![Matchday in the Cloud architecture](diagrams/architecture-matchday.png)
 
-Solid lines are built and tested (Phases 0–2); dashed lines are planned (Phases 3–5,
-[docs/plan.md](plan.md)). The orange box is **MatchdayStack**, the only part billed per hour: it is
-deployed for a replay session and destroyed afterwards. Everything else is **CoreStack**, which costs
-nothing while idle ([ADR 0001](adr/0001-two-stacks-and-cost-guardrails.md),
-[ADR 0003](adr/0003-match-clock-and-stream.md)).
+Solid lines are built and tested (Phases 0–3); dashed lines are planned (Phases 4–5,
+[docs/plan.md](plan.md)). The orange box is **MatchdayStack**, deployed for a replay session and
+destroyed afterwards. It holds the only part billed per hour, the Kinesis shard, plus the two consumers
+bound to the stream: the event source mapping of the processor and the Firehose archive. Everything
+else is **CoreStack**, which costs nothing while idle
+([ADR 0001](adr/0001-two-stacks-and-cost-guardrails.md),
+[ADR 0003](adr/0003-match-clock-and-stream.md),
+[ADR 0004](adr/0004-processing-and-match-state.md)).
 
 ```mermaid
 flowchart LR
@@ -79,14 +82,18 @@ flowchart LR
   end
   subgraph md["MatchdayStack: $0.018 per hour"]
     kds{{"Kinesis<br/>1 shard, key matchId"}}
-    fh["Firehose (Phase 3)"]
+    fh["Firehose<br/>60 s, gzip"]
   end
-  subgraph core2["CoreStack: processing and fan page (planned)"]
-    proc["Lambda processor + xG<br/>(Phases 3-4)"]
+  subgraph core2["CoreStack: processing"]
+    proc["Lambda processor<br/>(xG in Phase 4)"]
     ddb[("DynamoDB match state")]
-    eb["EventBridge goal events"]
-    sqs["SQS failed records"]
-    arch[("S3 archive + Athena")]
+    eb["EventBridge MatchGoal"]
+    goal["Log group + email"]
+    sqs["SQS DLQ"]
+    arch[("S3 archive")]
+    ath["Glue table + Athena"]
+  end
+  subgraph core3["CoreStack: fan page (planned)"]
     appsync["AppSync Events"]
     catch["Catch-up Lambda URL"]
     cdn["CloudFront + WAF + S3"]
@@ -99,12 +106,12 @@ flowchart LR
   bucket -- "read once" --> pub
   pub -- "put_records" --> kds
   kds -- "GetRecords" --> tail
-  kds -.-> proc
-  proc -.-> ddb
-  proc -.-> eb
-  proc -.-> sqs
+  kds -- "batches of 100, 1 s" --> proc
+  kds -- "after 3 retries" --> sqs
+  proc -- "key events, transaction" --> ddb
+  proc -- "PutEvents" --> eb --> goal
+  kds --> fh --> arch --> ath
   proc -.-> appsync -.-> fans
-  kds -.-> fh -.-> arch
   ddb -.-> catch -.-> cdn -.-> fans
 ```
 
@@ -118,10 +125,11 @@ flowchart LR
 | Ingestion | Fargate container with a WebSocket to the source; API Gateway + Lambda for metadata | Step Functions match clock calls a Lambda publisher once per match minute | The source is a file, so a clock has to create the "live" rhythm |
 | Event bus | Amazon MSK (Kafka) cluster | Kinesis Data Streams, 1 provisioned shard, per session | MSK bills per broker-hour; one shard costs $0.018 per hour and is deleted after use |
 | Ordering | Kafka partitions | Partition key `matchId` (one shard), `seq` in every event | Same idea: one match, one ordered partition |
-| Match Fact logic | 15 stateful Fargate containers per match, one per statistic | One Lambda processor; state in DynamoDB (Phase 3) | Lambda is stateless, so the state moves to DynamoDB, with idempotent writes |
+| Match Fact logic | 15 stateful Fargate containers per match, one per statistic | One Lambda processor; state in DynamoDB, written in idempotent transactions | Lambda is stateless, so the state moves to DynamoDB; a conditional transaction makes a replayed event a no-op |
+| Failures | Not described in the article | Partial batch failures, bisect, 3 retries, then a pointer to the record in an SQS DLQ | One bad record must not stop the match for everybody |
 | Machine learning | Models on SageMaker endpoints | Logistic-regression xG as coefficients in a JSON file, computed in Lambda (Phase 4) | A real-time endpoint bills per hour; a few coefficients need no endpoint |
 | Results out | Back to the DFL data source, then broadcasters, app, website | AppSync Events WebSocket to a static fan page, catch-up endpoint for late joiners (Phase 5) | Results go straight to the fans, no distribution partner |
-| Storage | S3 archive, DynamoDB tables, Aurora Serverless for BI | S3 archive + Athena (Phase 3), DynamoDB match state | Athena queries the archive in place; no database to run |
+| Storage | S3 archive, DynamoDB tables, Aurora Serverless for BI | Firehose to an S3 archive, Glue table with partition projection, Athena; DynamoDB match state | Athena queries the archive in place; no database to run |
 | Observability | Datadog logs and tracing | CloudWatch Logs, Powertools metrics, X-Ray traces | Built into AWS, free at this scale |
 | Cost model | Optimised for match days (the article cites a 99.9% saving from Fargate vs fixed servers) | Under $5 a month idle; about $0.02 per replay session | The hourly part exists only during a session |
 

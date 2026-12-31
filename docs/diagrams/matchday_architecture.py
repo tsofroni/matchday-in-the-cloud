@@ -1,6 +1,6 @@
 """Matchday in the Cloud: the serverless learning model, as built and as planned.
 
-Solid lines: deployed and tested (Phases 0-2). Dashed lines and "(Phase n)": planned (docs/plan.md).
+Solid lines: deployed and tested (Phases 0-3). Dashed lines and "(Phase n)": planned (docs/plan.md).
 The orange cluster is MatchdayStack, the only part billed per hour; every other AWS cluster belongs
 to CoreStack, drawn as several groups so the data flows left to right. Render with `make diagrams`.
 """
@@ -25,6 +25,7 @@ from diagrams.aws.cost import Budgets
 from diagrams.aws.database import Dynamodb
 from diagrams.aws.general import Users
 from diagrams.aws.integration import SNS, SQS, Appsync, Eventbridge, EventbridgeRule, StepFunctions
+from diagrams.aws.management import Cloudwatch
 from diagrams.aws.network import CloudFront
 from diagrams.aws.storage import S3
 from diagrams.generic.database import SQL
@@ -32,8 +33,8 @@ from diagrams.programming.language import Python
 
 TITLE = (
     "Matchday in the Cloud: a serverless learning model (eu-central-1)\n"
-    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-2). "
-    "Dashed: planned (Phases 3-5)."
+    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-3). "
+    "Dashed: planned (Phases 4-5)."
 )
 
 with Diagram(
@@ -65,16 +66,17 @@ with Diagram(
             graph_attr=HOURLY_CLUSTER,
         ):
             stream = KinesisDataStreams("Kinesis\n1 shard, key matchId")
-            with Cluster("Planned", graph_attr=PLANNED_CLUSTER):
-                firehose = KinesisDataFirehose("Firehose\n(Phase 3)")
+            firehose = KinesisDataFirehose("Firehose\n60 s buffer, gzip")
 
-        with Cluster("CoreStack: processing (planned)", graph_attr=PLANNED_CLUSTER):
-            processor = Lambda("Processor + xG\n(Phases 3-4)")
-            dlq = SQS("Failed records\n(Phase 3)")
-            state = Dynamodb("Match state\n(Phase 3)")
-            goals = Eventbridge("Goal events\n(Phase 3)")
-            archive = S3("Raw archive\n(Phase 3)")
-            athena = Athena("Athena\n(Phase 3)")
+        with Cluster("CoreStack: processing (no hourly cost)", graph_attr=SUB_CLUSTER):
+            processor = Lambda("Processor\nenrich, state, goals\n(xG in Phase 4)")
+            dlq = SQS("DLQ\npointers to failed records")
+            state = Dynamodb("Match state\nidempotent transactions")
+            goals = Eventbridge("Default bus\nMatchGoal events")
+            goal_log = Cloudwatch("Goal log group")
+            goal_mail = SNS("Goal email")
+            archive = S3("Raw archive\nraw/dt=YYYY-MM-DD/")
+            athena = Athena("Glue table + Athena\nshots per team")
 
         with Cluster("CoreStack: fan page (planned)", graph_attr=PLANNED_CLUSTER):
             appsync = Appsync("AppSync Events\n/matches/{id} (Phase 5)")
@@ -87,7 +89,7 @@ with Diagram(
             watchdog = Lambda("Stack watchdog")
             alerts = SNS("Email alerts")
 
-    # Built: Phases 0-2
+    # Built: Phases 0-3
     statsbomb >> Edge(label="download, convert", **BUILT) >> generator
     generator >> Edge(label="upload", **BUILT) >> match_bucket
     generator >> Edge(label="start execution", **BUILT) >> clock
@@ -97,14 +99,16 @@ with Diagram(
     stream >> Edge(label="GetRecords", **BUILT) >> tail
     hourly >> Edge(**BUILT) >> watchdog >> Edge(label="MatchdayStack > 6 h", **BUILT) >> alerts
     budget >> Edge(**BUILT) >> alerts
+    stream >> Edge(label="event source mapping\nbatches of 100, 1 s", **BUILT) >> processor
+    processor >> Edge(label="key events", **BUILT) >> state
+    processor >> Edge(label="PutEvents", **BUILT) >> goals
+    goals >> Edge(**BUILT) >> goal_log
+    goals >> Edge(**BUILT) >> goal_mail
+    stream >> Edge(label="after 3 retries", **BUILT) >> dlq
+    stream >> Edge(**BUILT) >> firehose >> Edge(**BUILT) >> archive >> Edge(**BUILT) >> athena
 
-    # Planned: Phases 3-5
-    stream >> Edge(label="batches", **PLANNED) >> processor
-    processor >> Edge(label="idempotent on eventId", **PLANNED) >> state
-    processor >> Edge(**PLANNED) >> goals
-    processor >> Edge(label="on failure", **PLANNED) >> dlq
+    # Planned: Phases 4-5
     processor >> Edge(label="publish", **PLANNED) >> appsync
-    stream >> Edge(**PLANNED) >> firehose >> Edge(**PLANNED) >> archive >> Edge(**PLANNED) >> athena
     state >> Edge(label="current state", **PLANNED) >> catch_up >> Edge(**PLANNED) >> cdn
     appsync >> Edge(label="live push", **PLANNED) >> fans
     cdn >> Edge(label="page, late joiners", **PLANNED) >> fans
