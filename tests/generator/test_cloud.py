@@ -140,3 +140,178 @@ def test_client_refuses_the_default_profile(monkeypatch):
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     with pytest.raises(cloud.CloudError, match="AWS_PROFILE"):
         cloud.client("s3")
+
+
+# --- Phase 3: state, poison, DLQ, Athena ---
+
+
+TABLE = "matchday-match-state"
+
+
+@pytest.fixture
+def table(aws):
+    dynamodb = boto3.client("dynamodb", region_name=REGION)
+    dynamodb.create_table(
+        TableName=TABLE,
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    return dynamodb
+
+
+def _store_match(dynamodb):
+    from services.processor.state import to_dynamo
+
+    items = [
+        {
+            "pk": "MATCH#m1",
+            "sk": "STATE",
+            "homeTeam": "Home FC",
+            "awayTeam": "Away United",
+            "homeGoals": 2,
+            "homeShots": 5,
+            "awayShots": 3,
+            "status": "Full time",
+            "matchClock": "95:41",
+            "period": 2,
+            "keyEvents": 2,
+            "lastSeq": 4000,
+        },
+        {
+            "pk": "MATCH#m1",
+            "sk": "EVENT#000010#a",
+            "matchClock": "12:00",
+            "type": "Shot",
+            "team": "Home FC",
+            "player": "A. Striker",
+            "details": {"outcome": "Goal", "statsbombXg": 0.31},
+            "isGoal": True,
+        },
+        {"pk": "MATCH#other", "sk": "STATE", "homeGoals": 9},
+    ]
+    for item in items:
+        dynamodb.put_item(TableName=TABLE, Item=to_dynamo(item))
+
+
+def test_format_state_shows_score_counts_and_a_stable_fingerprint(table):
+    _store_match(table)
+    items = cloud.match_items(table, TABLE, "m1")
+    assert [item["sk"] for item in items] == ["EVENT#000010#a", "STATE"]
+    lines = cloud.format_state(items)
+    assert lines[0].startswith("Home FC 2-0 Away United   Full time, clock 95:41")
+    assert "shots (on target): 5 (0) - 3 (0)" in lines
+    assert any("GOAL" in line and "A. Striker" in line for line in lines)
+    assert lines[-1] == f"fingerprint: {cloud.state_fingerprint(items)}"
+    assert cloud.state_fingerprint(items) == cloud.state_fingerprint(
+        cloud.match_items(table, TABLE, "m1")
+    )
+
+
+def test_format_state_without_state():
+    assert "No state yet" in cloud.format_state([])[0]
+
+
+def test_reset_state_deletes_only_that_match(table):
+    _store_match(table)
+    assert cloud.reset_state(table, TABLE, "m1") == 2
+    assert cloud.match_items(table, TABLE, "m1") == []
+    assert len(cloud.match_items(table, TABLE, "other")) == 1
+
+
+def test_poison_record_is_not_an_envelope(stream):
+    from services.common.envelope import EnvelopeError
+
+    sequence = cloud.put_poison(stream, "m1")
+    shard = stream.list_shards(StreamName=cloud.STREAM_NAME)["Shards"][0]["ShardId"]
+    iterator = stream.get_shard_iterator(
+        StreamName=cloud.STREAM_NAME,
+        ShardId=shard,
+        ShardIteratorType="AT_SEQUENCE_NUMBER",
+        StartingSequenceNumber=sequence,
+    )["ShardIterator"]
+    record = stream.get_records(ShardIterator=iterator)["Records"][0]
+    assert record["PartitionKey"] == "m1"
+    with pytest.raises(EnvelopeError):
+        Envelope.from_json(record["Data"].decode())
+
+
+def test_dlq_message_points_back_into_the_stream(stream):
+    good = b'{"good": 1}\n'
+    stream.put_record(StreamName=cloud.STREAM_NAME, Data=good, PartitionKey="m1")
+    sequence = cloud.put_poison(stream, "m1")
+    stream.put_record(StreamName=cloud.STREAM_NAME, Data=good, PartitionKey="m1")
+    shard = stream.list_shards(StreamName=cloud.STREAM_NAME)["Shards"][0]["ShardId"]
+
+    sqs = boto3.client("sqs", region_name=REGION)
+    url = sqs.create_queue(QueueName="matchday-processor-dlq")["QueueUrl"]
+    body = {
+        "requestContext": {"condition": "RetryAttemptsExhausted", "approximateInvokeCount": 4},
+        "KinesisBatchInfo": {
+            "shardId": shard,
+            "startSequenceNumber": sequence,
+            "endSequenceNumber": sequence,
+            "batchSize": 1,
+        },
+    }
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps(body))
+
+    entries = cloud.read_dlq(sqs, url, stream)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.condition, entry.attempts, entry.batch_size) == ("RetryAttemptsExhausted", 4, 1)
+    assert len(entry.records) == 1
+    assert b"not an event envelope" in entry.records[0]
+
+
+class FakeAthena:
+    def __init__(self, states):
+        self.states = list(states)
+        self.started = None
+
+    def get_named_query(self, NamedQueryId):
+        return {"NamedQuery": {"QueryString": "SELECT 1", "Database": "matchday"}}
+
+    def start_query_execution(self, **kwargs):
+        self.started = kwargs
+        return {"QueryExecutionId": "q1"}
+
+    def get_query_execution(self, QueryExecutionId):
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return {
+            "QueryExecution": {
+                "Status": {"State": state, "StateChangeReason": "bad"},
+                "Statistics": {"DataScannedInBytes": 12345, "TotalExecutionTimeInMillis": 800},
+            }
+        }
+
+    def get_query_results(self, QueryExecutionId):
+        rows = [["matchid", "team", "shots"], ["3895232", "Bayer Leverkusen", "15"]]
+        return {"ResultSet": {"Rows": [{"Data": [{"VarCharValue": v} for v in r]} for r in rows]}}
+
+
+def test_run_named_query_waits_and_returns_rows():
+    athena = FakeAthena(["QUEUED", "RUNNING", "SUCCEEDED"])
+    clock = FakeClock()
+    result = cloud.run_named_query(athena, "id", "matchday", sleep=clock.sleep)
+    assert athena.started["WorkGroup"] == "matchday"
+    assert result.columns == ["matchid", "team", "shots"]
+    assert result.rows == [["3895232", "Bayer Leverkusen", "15"]]
+    assert (result.scanned_bytes, clock.t) == (12345, 2.0)
+    assert cloud.format_table(result.columns, result.rows)[2] == "3895232  Bayer Leverkusen  15"
+
+
+def test_run_named_query_reports_failure():
+    with pytest.raises(cloud.CloudError, match="failed: bad"):
+        cloud.run_named_query(FakeAthena(["FAILED"]), "id", "matchday", sleep=lambda _: None)
+
+
+def test_missing_phase3_output_says_what_to_run():
+    with pytest.raises(cloud.CloudError, match="make core-up"):
+        cloud.require_output({}, "MatchStateTableName")
