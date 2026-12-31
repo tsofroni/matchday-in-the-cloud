@@ -1,0 +1,110 @@
+"""Matchday in the Cloud: the serverless learning model, as built and as planned.
+
+Solid lines: deployed and tested (Phases 0-2). Dashed lines and "(Phase n)": planned (docs/plan.md).
+The orange cluster is MatchdayStack, the only part billed per hour; every other AWS cluster belongs
+to CoreStack, drawn as several groups so the data flows left to right. Render with `make diagrams`.
+"""
+
+from _common import (
+    AWS_CLUSTER,
+    BUILT,
+    EDGE_ATTR,
+    EXTERNAL_CLUSTER,
+    GRAPH_ATTR,
+    HOURLY_CLUSTER,
+    NODE_ATTR,
+    OUT_DIR,
+    PLANNED,
+    PLANNED_CLUSTER,
+    SUB_CLUSTER,
+)
+from diagrams import Cluster, Diagram, Edge
+from diagrams.aws.analytics import Athena, KinesisDataFirehose, KinesisDataStreams
+from diagrams.aws.compute import Lambda
+from diagrams.aws.cost import Budgets
+from diagrams.aws.database import Dynamodb
+from diagrams.aws.general import Users
+from diagrams.aws.integration import SNS, SQS, Appsync, Eventbridge, EventbridgeRule, StepFunctions
+from diagrams.aws.network import CloudFront
+from diagrams.aws.storage import S3
+from diagrams.generic.database import SQL
+from diagrams.programming.language import Python
+
+TITLE = (
+    "Matchday in the Cloud: a serverless learning model (eu-central-1)\n"
+    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-2). "
+    "Dashed: planned (Phases 3-5)."
+)
+
+with Diagram(
+    TITLE,
+    filename=str(OUT_DIR / "architecture-matchday"),
+    outformat="png",
+    show=False,
+    direction="LR",
+    graph_attr=GRAPH_ATTR,
+    node_attr=NODE_ATTR,
+    edge_attr=EDGE_ATTR,
+):
+    with Cluster("Local machine", graph_attr=EXTERNAL_CLUSTER):
+        statsbomb = SQL("StatsBomb open data\nevent JSON on GitHub")
+        generator = Python("generator CLI\nconvert, upload,\ncloud-replay")
+
+    with Cluster("Local machine", graph_attr=EXTERNAL_CLUSTER):
+        tail = Python("make tail\nchecks order by seq")
+    fans = Users("Fans in the browser\n(Phase 5)")
+
+    with Cluster("AWS", graph_attr=AWS_CLUSTER):
+        with Cluster("CoreStack: replay (no hourly cost)", graph_attr=SUB_CLUSTER):
+            match_bucket = S3("Match bucket\nmatches/<id>.json")
+            clock = StepFunctions("Match clock\npublish, wait 60/speed s")
+            publisher = Lambda("Publisher\none match minute")
+
+        with Cluster(
+            "MatchdayStack: per session, $0.018 per hour, destroyed after use",
+            graph_attr=HOURLY_CLUSTER,
+        ):
+            stream = KinesisDataStreams("Kinesis\n1 shard, key matchId")
+            with Cluster("Planned", graph_attr=PLANNED_CLUSTER):
+                firehose = KinesisDataFirehose("Firehose\n(Phase 3)")
+
+        with Cluster("CoreStack: processing (planned)", graph_attr=PLANNED_CLUSTER):
+            processor = Lambda("Processor + xG\n(Phases 3-4)")
+            dlq = SQS("Failed records\n(Phase 3)")
+            state = Dynamodb("Match state\n(Phase 3)")
+            goals = Eventbridge("Goal events\n(Phase 3)")
+            archive = S3("Raw archive\n(Phase 3)")
+            athena = Athena("Athena\n(Phase 3)")
+
+        with Cluster("CoreStack: fan page (planned)", graph_attr=PLANNED_CLUSTER):
+            appsync = Appsync("AppSync Events\n/matches/{id} (Phase 5)")
+            catch_up = Lambda("Catch-up URL\n(Phase 5)")
+            cdn = CloudFront("CloudFront + WAF\nS3 fan page (Phase 5)")
+
+        with Cluster("CoreStack: guardrails", graph_attr=SUB_CLUSTER):
+            budget = Budgets("Budget\n$5 forecast, $15 actual")
+            hourly = EventbridgeRule("Hourly rule")
+            watchdog = Lambda("Stack watchdog")
+            alerts = SNS("Email alerts")
+
+    # Built: Phases 0-2
+    statsbomb >> Edge(label="download, convert", **BUILT) >> generator
+    generator >> Edge(label="upload", **BUILT) >> match_bucket
+    generator >> Edge(label="start execution", **BUILT) >> clock
+    clock >> Edge(label="every match minute", **BUILT) >> publisher
+    match_bucket >> Edge(label="read once", **BUILT) >> publisher
+    publisher >> Edge(label="put_records", **BUILT) >> stream
+    stream >> Edge(label="GetRecords", **BUILT) >> tail
+    hourly >> Edge(**BUILT) >> watchdog >> Edge(label="MatchdayStack > 6 h", **BUILT) >> alerts
+    budget >> Edge(**BUILT) >> alerts
+
+    # Planned: Phases 3-5
+    stream >> Edge(label="batches", **PLANNED) >> processor
+    processor >> Edge(label="idempotent on eventId", **PLANNED) >> state
+    processor >> Edge(**PLANNED) >> goals
+    processor >> Edge(label="on failure", **PLANNED) >> dlq
+    processor >> Edge(label="publish", **PLANNED) >> appsync
+    stream >> Edge(**PLANNED) >> firehose >> Edge(**PLANNED) >> archive >> Edge(**PLANNED) >> athena
+    state >> Edge(label="current state", **PLANNED) >> catch_up >> Edge(**PLANNED) >> cdn
+    appsync >> Edge(label="live push", **PLANNED) >> fans
+    cdn >> Edge(label="page, late joiners", **PLANNED) >> fans

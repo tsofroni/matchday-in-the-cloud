@@ -1,0 +1,2 @@
+# Architecture diagrams (make diagrams). Also needs Graphviz: winget install Graphviz.Graphviz
+diagrams==0.26.0

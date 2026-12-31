@@ -16,12 +16,13 @@ require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerS
 show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
-	convert replay-local upload tail
+	convert replay-local upload tail diagrams
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
 	@echo Local, no AWS: convert MATCH=3895232, replay-local MATCH=3895232 SPEED=60, MATCH=synthetic
 	@echo Cloud, AWS_PROFILE: upload MATCH=3895232 - replay MATCH=3895232 SPEED=10 - tail MATCH=3895232
+	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
 install:
@@ -103,3 +104,7 @@ replay:
 tail:
 	$(require-profile)
 	$(PYTHON) -m generator tail $(if $(filter synthetic,$(MATCH)),--match synthetic-$(SEED),--match $(MATCH))
+
+# Architecture diagrams (docs/architecture.md). Needs: pip install -r requirements-docs.txt and Graphviz.
+diagrams:
+	cd docs/diagrams && $(PYTHON) real_architecture.py && $(PYTHON) matchday_architecture.py

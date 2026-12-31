@@ -10,6 +10,11 @@
 
 ## Architecture
 
+![Matchday in the Cloud architecture](docs/diagrams/architecture-matchday.png)
+
+How this compares with the real Bundesliga Match Facts architecture on AWS (MSK, stateful Fargate
+containers, SageMaker): see [docs/architecture.md](docs/architecture.md).
+
 ```
 Step Functions match clock + publisher Lambda
         │  (partition key matchId)
