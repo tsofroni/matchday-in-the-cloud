@@ -5,7 +5,7 @@
 1. A football match is a data stream: about 4,000 events in 90 minutes (4,159 in Leverkusen 3-0 Bayern).
 2. This project replays real Bundesliga matches (StatsBomb open data) as a live event stream on AWS.
 3. A fully serverless pipeline ingests, processes and stores every event and computes expected goals (xG) for each shot.
-4. A public fan page shows score, event feed and an xG race chart, updated live in under a second.
+4. A public fan page shows score, event feed and an xG race chart, updated live about two seconds after each event.
 5. It is a learning model inspired by *Bundesliga Match Facts powered by AWS*, not a copy: it asks how far serverless goes, and where it stops.
 
 ## Architecture
@@ -45,7 +45,7 @@ Three CDK stacks keep idle cost near zero:
 | 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
 | 3 | Processing and match state | ✅ done (two replays, one fingerprint; poisoned record in the DLQ; Athena 14-9 shots; goal to EventBridge in 1.1 s; [ADR 0004](docs/adr/0004-processing-and-match-state.md)) |
 | 4 | The xG model | ✅ done (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; live state shows xG 1.01 - 0.87 next to 3-0; [ADR 0005](docs/adr/0005-xg-model.md)) |
-| 5 | The live fan page | 🛠️ built ([ADR 0006](docs/adr/0006-fan-page.md)); cloud run and latency numbers pending |
+| 5 | The live fan page | ✅ done (two browsers live plus a late joiner in sync; 101 of 101 live messages published; emitted → published p95 2.1 s; [ADR 0006](docs/adr/0006-fan-page.md)) |
 | 6 | Limits, costs and lessons | |
 
 The full plan with "done when" checks is in [docs/plan.md](docs/plan.md).
@@ -129,10 +129,14 @@ make fan-up BUDGET_EMAIL=you@example.com ; make web-up ; make fan-url   # free, 
 make latency                       # p50/p95/p99 from CloudWatch after a replay
 ```
 
-| Latency per batch (CloudWatch, one 10x replay) | p50 | p95 | p99 |
+| Latency per batch (CloudWatch, one 10x replay, 101 batches) | p50 | p95 | p99 |
 |---|---|---|---|
-| Emitted → processed (`EmitToProcessMs`) | pending | pending | pending |
-| Emitted → published to the page (`EmitToPublishMs`) | pending | pending | pending |
+| Emitted → processed (`EmitToProcessMs`) | 1.23 s | 2.09 s | 2.25 s |
+| Emitted → published to the page (`EmitToPublishMs`) | 1.23 s | 2.15 s | 2.25 s |
+
+Publishing itself adds about 60 ms at p95. Most of the time is the event source mapping's 1-second
+batching window, measured from the earliest event in each batch. The page showed a median of 2.34 s
+from emit to screen (browser clock, approximate).
 
 > **Cost warning:** MatchdayStack holds a Kinesis shard billed per hour ($0.018, even when idle).
 > Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails

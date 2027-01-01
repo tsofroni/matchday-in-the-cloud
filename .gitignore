@@ -25,3 +25,6 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Screen recordings: too large for git (GitHub rejects files over 100 MB)
+docs/posts/**/*.mp4
