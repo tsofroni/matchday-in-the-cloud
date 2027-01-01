@@ -24,7 +24,7 @@ Prices in eu-central-1 (AWS price list, December 2026):
 | Part | Price | One replay |
 |---|---|---|
 | Lambda event source mapping (Kinesis, standard polling) | free; the invocations bill as usual | ~200 invocations: free tier |
-| DynamoDB on-demand | per request unit; storage per GB-month | ~1,000 write units: ≈ $0.002 |
+| DynamoDB on-demand | per request unit; storage per GB-month | ~300 write units per replay (measured: 47 key events): < $0.001 |
 | EventBridge custom events | $1 per million | 3 goals: $0.000003 |
 | SNS email | first 1,000 a month free | 3 emails: free |
 | Firehose, Kinesis stream as source | $0.033 per GB, no hourly fee | ~1 MB: < $0.001 |
@@ -55,8 +55,8 @@ Nothing here bills by the hour. The shard stays the only hourly cost.
      `matchday-processor-dlq` as on-failure destination.
 3. **Idempotency comes from conditional DynamoDB transactions, not from the Powertools idempotency
    utility.**
-   - Each key event (shots, goals, cards, substitutions, line-ups, half start and end; about 150 per
-     match) is applied in one `TransactWriteItems` call with two actions:
+   - Each key event (shots, goals, cards, substitutions, line-ups, half start and end; 47 in the
+     Leverkusen match) is applied in one `TransactWriteItems` call with two actions:
      - a `Put` of the event item `EVENT#<seq:06d>#<eventId>`, conditioned on `attribute_not_exists(pk)`;
      - an `Update` of the counters in the `STATE` item.
    - If the event was applied before, the condition fails and the whole transaction is cancelled, so
@@ -115,7 +115,7 @@ Nothing here bills by the hour. The shard stays the only hourly cost.
   60 s buffer are lost, so wait a minute after the last replay before tearing down.
 - The processor needs the match file in the match bucket to tell home from away. A record of an
   unknown match fails and ends in the DLQ, like a poisoned one.
-- The state table keeps about 150 small items per match and grows only with new matches.
+- The state table keeps about 50 small items per match (47 events plus STATE) and grows only with new matches.
   `make reset-state` deletes one match for a fresh demo.
 - Destroying CoreStack at the end of the project needs the archive bucket emptied first, like the
   match bucket.
