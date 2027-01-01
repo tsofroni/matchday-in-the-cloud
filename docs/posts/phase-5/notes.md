@@ -58,3 +58,12 @@ under a second". Keep or change "under a second" once the numbers are in (see Re
 
 - Built locally first: `make web-demo` plays the processor's real messages for the test fixture
   (`web/demo.json`), so the page was built and checked without AWS.
+- First cloud check (Part A): the page showed "Live" and the stored 3:0 from the Phase 4 replay
+  right away. So the AppSync subscribe with the API key and the catch-up path (CloudFront → OAC →
+  function URL → DynamoDB) both worked on the first deploy, before any live run.
+- `cdk diff` after joining the Free plan showed `WebACLId` added: the console attached the web ACL
+  to the distribution without going through CloudFormation, and `cdk diff` only compares
+  templates. One `fan-up` with the ARN brings the template in line.
+- Frimpong's 94' goal has an xG of 0.003 (StatsBomb's own value: 0.009). He shot from about 31 m out
+  at a wide angle into an empty net: Neuer was near the halfway line (StatsBomb freeze frame). The model
+  only sees distance and angle, not where the keeper is. A good example of what xG can't know.

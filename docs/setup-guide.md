@@ -1008,8 +1008,21 @@ allowance for a page like this). Subscribe in the same session as Part A, step 4
    make fan-diff BUDGET_EMAIL=you@example.com FAN_WEB_ACL=arn:aws:wafv2:us-east-1:...
    ```
 
-   The diff should now show **no changes**. Keep the ARN next to your budget email; it is not secret,
-   but it contains your account ID, so keep it out of screenshots and commits.
+   The first time, the diff shows one change: **`WebACLId` added** to the distribution. That is
+   expected. The console attached the web ACL directly to the distribution, but `cdk diff` compares
+   against the template CloudFormation last deployed, which has no web ACL yet. Record it in the
+   template:
+
+   ```powershell
+   make fan-up BUDGET_EMAIL=you@example.com FAN_WEB_ACL=arn:aws:wafv2:us-east-1:...
+   ```
+
+   CloudFormation sets the same web ACL the distribution already has, so nothing changes for
+   visitors. After this, `make fan-diff` with the ARN shows **no differences**. Without the ARN it
+   would show `WebACLId` *removed*: never deploy that.
+
+   Keep the ARN next to your budget email. It is not secret, but it contains your account ID, so
+   keep it out of screenshots and commits.
 
    📸 Screenshot the distribution's pricing plan and security settings (hide the account ID).
 
@@ -1020,8 +1033,14 @@ allowance for a page like this). Subscribe in the same session as Part A, step 4
    make fan-url MATCH=3895232
    ```
 
-   Open the printed link. Before any replay the page says *Waiting for kick-off* and shows "Live" at the
-   top right: it is subscribed and waiting. That is the expected state until Part B.
+   Open the printed link. It shows "Live" at the top right, which means the WebSocket subscription to
+   AppSync works. What the page shows below that depends on DynamoDB:
+   - **If you replayed the match in Phase 3 or 4** (most likely): the final state of that replay,
+     3:0 at full time with every goal, card and shot. The catch-up endpoint reads the stored state,
+     which stays in the CoreStack table between sessions. So this already proves that CloudFront,
+     the function URL and DynamoDB work together. Part B step 2 (`make reset-state`) clears it
+     before the live run.
+   - **If the match was never replayed:** *Waiting for kick-off*.
 
 7. **Optional: raise the Lambda concurrency quota.** Your account allows 10 concurrent Lambda
    executions in total. It is enough for this project with the 2-second cache, and the project does not
