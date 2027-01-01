@@ -320,3 +320,88 @@ def test_run_named_query_reports_failure():
 def test_missing_phase3_output_says_what_to_run():
     with pytest.raises(cloud.CloudError, match="make core-up"):
         cloud.require_output({}, "MatchStateTableName")
+
+
+# --- Phase 5: fan page upload and latency ---
+
+
+class FakeCloudFront:
+    def __init__(self):
+        self.invalidations = []
+
+    def create_invalidation(self, DistributionId, InvalidationBatch):
+        self.invalidations.append((DistributionId, InvalidationBatch))
+        return {"Invalidation": {"Id": "I1"}}
+
+
+def test_fan_settings_say_fan_up_when_missing(aws):
+    with pytest.raises(cloud.CloudError, match="make fan-up"):
+        cloud.fan_settings(boto3.client("ssm", region_name=REGION))
+
+
+def test_fan_settings_read_the_three_parameters(aws):
+    ssm = boto3.client("ssm", region_name=REGION)
+    for name, value in zip(
+        cloud.FAN_PARAMS.values(), ["b", "E123", "d.cloudfront.net"], strict=True
+    ):
+        ssm.put_parameter(Name=name, Value=value, Type="String")
+    assert cloud.fan_settings(ssm) == {
+        "bucket": "b",
+        "distribution": "E123",
+        "domain": "d.cloudfront.net",
+    }
+
+
+def test_upload_site_syncs_types_deletes_old_files_and_invalidates(aws, tmp_path):
+    (tmp_path / "index.html").write_text("<!DOCTYPE html>", encoding="utf-8")
+    (tmp_path / "app.js").write_text("1", encoding="utf-8")
+    (tmp_path / "notes.txt~").write_text("backup", encoding="utf-8")
+    s3 = boto3.client("s3", region_name=REGION)
+    s3.create_bucket(Bucket="site", CreateBucketConfiguration={"LocationConstraint": REGION})
+    s3.put_object(Bucket="site", Key="old.js", Body=b"x")
+    front = FakeCloudFront()
+    uploaded, deleted = cloud.upload_site(s3, front, "site", "E123", tmp_path)
+    assert uploaded == ["app.js", "index.html"]
+    assert deleted == ["old.js"]
+    head = s3.head_object(Bucket="site", Key="index.html")
+    assert head["ContentType"] == "text/html; charset=utf-8"
+    assert head["CacheControl"] == "public, max-age=60"
+    ((distribution, batch),) = front.invalidations
+    assert distribution == "E123"
+    assert batch["Paths"] == {"Quantity": 1, "Items": ["/*"]}
+
+
+class FakeCloudWatch:
+    def __init__(self, points):
+        self.points = points
+        self.calls = []
+
+    def get_metric_statistics(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"Datapoints": self.points.get(kwargs["MetricName"], [])}
+
+
+def test_latency_reads_percentiles_of_both_lag_metrics():
+    from datetime import UTC, datetime
+
+    watch = FakeCloudWatch(
+        {
+            "EmitToPublishMs": [
+                {
+                    "SampleCount": 98.0,
+                    "Maximum": 2400.0,
+                    "ExtendedStatistics": {"p50": 1250.0, "p95": 2150.5, "p99": 2390.0},
+                }
+            ]
+        }
+    )
+    results = cloud.latency(watch, minutes=60, now=datetime(2027, 1, 1, 12, tzinfo=UTC))
+    assert results["EmitToProcessMs"] == {}
+    assert results["EmitToPublishMs"]["p95"] == 2150.5
+    call = watch.calls[1]
+    assert call["Period"] == 3600
+    assert call["Dimensions"] == [{"Name": "service", "Value": "processor"}]
+    assert call["ExtendedStatistics"] == ["p50", "p95", "p99"]
+    lines = cloud.format_latency(results, 60)
+    assert "no data" in lines[2]
+    assert lines[3].split() == ["EmitToPublishMs", "1,250", "2,150", "2,390", "2,400", "98"]

@@ -23,6 +23,8 @@ Phase 3, the two consumers bound to it. Deploy it only for a replay session, as 
 [Phase 2](#phase-2--the-match-clock-in-the-cloud) and
 [Phase 3](#phase-3--processing-match-state-and-the-archive).
 [Phase 4](#phase-4--my-own-xg-model) adds xG to the processor and nothing new that bills.
+[Phase 5](#phase-5--the-live-fan-page) adds the public fan page: a third stack, FanStack, on CloudFront's
+flat-rate Free plan ($0), and nothing new that bills per hour.
 
 ---
 
@@ -907,6 +909,205 @@ and before any break longer than an hour. The watchdog emails you after 6 hours.
 
 ---
 
+## Phase 5 — The live fan page
+
+Phase 5 puts the match on a public web page: score, event feed and an xG race chart, updated live over
+a WebSocket while the replay runs. A browser that opens late first loads the current state, then
+follows along. Design choices are in [ADR 0006](adr/0006-fan-page.md).
+
+What is new:
+
+- **In CoreStack:** an AppSync Events API (the processor publishes to `/matches/{matchId}`) and a
+  catch-up Lambda with a function URL that only CloudFront can call.
+- **A third stack, FanStack:** a private S3 bucket with the page (`web/`) behind a CloudFront
+  distribution. You subscribe the distribution to CloudFront's **flat-rate Free plan** in the console.
+  The plan includes WAF with an IP rate limit at $0, and it never bills overage.
+
+### What gets billed, and what does not
+
+| Part | Where | Billed when | Cost for this project |
+|---|---|---|---|
+| AppSync Events API | CoreStack | per operation (publish, delivery, connection minute) | about 100 publishes per replay, times the open browsers: far below a cent. Nothing while idle |
+| Catch-up Lambda + its DynamoDB reads | CoreStack | per request | a few requests per viewer, cached 2 s at the edge: $0 |
+| CloudFront + WAF | FanStack | **never** on the Free plan (1M requests and 100 GB a month included, no overage charges) | $0 |
+| S3 site bucket | FanStack | per GB stored and per request | 4 small files: $0 |
+| **Kinesis stream `matchday-events`** | **MatchdayStack** | **every hour it exists** | **$0.018 per hour**, as before |
+
+Prices: AWS price list for eu-central-1, January 2027. Check the AppSync and CloudFront pricing pages
+if in doubt. The public API key can only subscribe, and it expires 7 days after each `make core-up`.
+The $5 budget alert stays on.
+
+**Before you subscribe, the distribution bills pay-as-you-go** (inside CloudFront's always-free
+allowance for a page like this). Subscribe in the same session as Part A, step 4.
+
+| Part | What you do | Billed? | Time |
+|---|---|---|---|
+| **A** (today) | Update CoreStack, deploy FanStack, subscribe it to the Free plan, upload the page | No | ~30 min (CloudFront takes a few minutes to deploy) |
+| **B** (another day) | Deploy MatchdayStack, reset the state, replay with two browsers open and record, join late, measure, **tear down** | Yes, ~$0.02 | ~30 min |
+
+---
+
+### Part A — Deploy the free part and the page
+
+1. **Get the Phase 5 code** after the pull request is merged: `git switch main`, `git pull`, activate the
+   venv, `make install`, `make test`.
+
+2. **Try the page locally first** (no AWS). It plays the processor's recorded messages for the test
+   match:
+
+   ```powershell
+   make web-local
+   ```
+
+   Open <http://localhost:8000/?demo=1>: the score runs up to 3:0, the xG race grows, and the feed fills
+   from the top. Stop the server with Ctrl+C.
+
+3. **Sign in, review the diff and deploy CoreStack:**
+
+   ```powershell
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   make diff BUDGET_EMAIL=you@example.com
+   make core-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected diff in CoreStack: **new** `AWS::AppSync::Api`, `ApiKey` and `ChannelNamespace`, the
+   `matchday-catchup` function with its role, log group and `AWS::Lambda::Url`, and the SSM parameter
+   `/matchday/catchup-url-domain`. The processor gains `EVENTS_HTTP_DOMAIN` and `appsync:EventPublish`.
+   FanStack and MatchdayStack show as new: **deploy only CoreStack in this step.**
+
+   Every later `make core-up` shows the API key's `Expires` changing. That is intended: each deploy
+   renews the key for another 7 days.
+
+4. **Deploy FanStack** (about 5 minutes; CloudFront creates the distribution):
+
+   ```powershell
+   make fan-diff BUDGET_EMAIL=you@example.com
+   make fan-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected: one bucket, one distribution, two origin access controls, two Lambda permissions (both for
+   `cloudfront.amazonaws.com`, limited to this distribution) and three SSM parameters. The output
+   `FanStack.FanPageUrl` is your page's address.
+
+5. **Subscribe the distribution to the Free plan** (console, once):
+   1. Open **CloudFront → Distributions** and select the distribution with the comment *Matchday in the
+      Cloud: fan page*.
+   2. Choose the option to change its **pricing plan** and pick **Free**. If the console lists features
+      to turn off first, note them for the troubleshooting table and tell me. FanStack was built to
+      avoid the ones known to block the plan: no OAI, no custom cache or response-header policies.
+   3. In the plan's **security** settings, keep the recommended protections and turn on **rate
+      limiting** (IP-based). The default threshold is fine for a fan page.
+   4. Open **WAF & Shield → Web ACLs**, switch the region to **Global (CloudFront)**, open the web ACL
+      the plan created, and copy its **ARN**.
+
+   From now on, **always pass that ARN** when you deploy FanStack, or CloudFormation would remove the web
+   ACL from the distribution:
+
+   ```powershell
+   make fan-diff BUDGET_EMAIL=you@example.com FAN_WEB_ACL=arn:aws:wafv2:us-east-1:...
+   ```
+
+   The diff should now show **no changes**. Keep the ARN next to your budget email; it is not secret,
+   but it contains your account ID, so keep it out of screenshots and commits.
+
+   📸 Screenshot the distribution's pricing plan and security settings (hide the account ID).
+
+6. **Upload the page and open it:**
+
+   ```powershell
+   make web-up
+   make fan-url MATCH=3895232
+   ```
+
+   Open the printed link. Before any replay the page says *Waiting for kick-off* and shows "Live" at the
+   top right: it is subscribed and waiting. That is the expected state until Part B.
+
+7. **Optional: raise the Lambda concurrency quota.** Your account allows 10 concurrent Lambda
+   executions in total. It is enough for this project with the 2-second cache, and the project does not
+   depend on more. If you want headroom: **Service Quotas → AWS Lambda → Concurrent executions →
+   Request increase** to 1,000 (free; it can take a few days).
+
+Part A is done. Nothing billed by the hour is running; the page is public and costs nothing while idle.
+
+---
+
+### Part B — Watch a replay live (billed, about 30 minutes, tear down at the end)
+
+1. **Start of the session:** `git pull`, activate the venv, `aws login --profile matchday`,
+   `$env:AWS_PROFILE = "matchday"`.
+
+2. **Reset the stored match** (free). Otherwise every event is a duplicate, and the page shows the final
+   state from the start:
+
+   ```powershell
+   make reset-state MATCH=3895232
+   ```
+
+3. **Deploy MatchdayStack. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+4. **Open two browsers** with the page (for example Chrome and Edge, or a laptop and your phone), side
+   by side. Start your screen recording (Windows: **Win+Alt+R** with the Xbox Game Bar, or the Snipping
+   Tool's video mode).
+
+5. **Start the replay at 10x** (about 11 minutes):
+
+   ```powershell
+   make replay MATCH=3895232
+   ```
+
+   Both pages update at the same moment: the clock, the feed, the xG race. The line under *Live feed*
+   shows "Pitch → this screen" per update.
+   ✅ Done-when check 1: two browsers watch the same replay live.
+
+6. **Join late.** About 7 minutes into the replay (match minute 60 or later at 10x), open a **third**
+   browser window (a private window works) with the same link. It must show the current score, xG and
+   feed at once, then keep updating.
+   ✅ Done-when check 2. 📸 Screenshot it, with the match clock visible.
+
+7. **At full time:** 📸 screenshot the page (3:0, xG 1.01 – 0.87, the race chart), and stop the
+   recording. Note the page's median "pitch → this screen" value.
+
+8. **Measure the latency** (CloudWatch metrics arrive about a minute after the last batch):
+
+   ```powershell
+   make latency MINUTES=30
+   ```
+
+   It prints p50, p95 and p99 of `EmitToProcessMs` and `EmitToPublishMs` over the last 30 minutes.
+   ✅ Done-when check 3: send me the numbers; they go into the README.
+   📸 Optional: **CloudWatch → Metrics → All metrics → Matchday → service → `EmitToPublishMs`**,
+   statistic *p95*, period *30 minutes*. Also check **`PublishFailed`** with statistic *Sum* (expected 0).
+
+9. **Tear down. ⏱ Billing stops here.**
+
+   ```powershell
+   make matchday-down BUDGET_EMAIL=you@example.com
+   aws kinesis list-streams --region eu-central-1
+   aws firehose list-delivery-streams --region eu-central-1
+   ```
+
+   Both lists must be empty. **FanStack stays up**: it costs nothing, and the page keeps showing the
+   final state from DynamoDB.
+
+#### When to tear down
+
+- **MatchdayStack:** the same rules as Phases 3 and 4. Tear it down at the end of the session, not in
+  the 60 seconds after a replay (Firehose), and before any break longer than an hour.
+- **FanStack and CoreStack:** they stay up between sessions.
+- **End of the project:** a distribution on the Free plan can't be deleted right away. First cancel the
+  plan (CloudFront console, the distribution's pricing plan). After the current billing cycle ends,
+  empty the site bucket, then run `npx aws-cdk@2.1151.0 destroy FanStack -c budgetEmail=...`.
+
+📸 Before closing: the recording and screenshots go to `docs/posts/phase-5/`. Write the numbers in
+`docs/posts/phase-5/notes.md`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -938,3 +1139,11 @@ and before any break longer than an hour. The watchdog emails you after 6 hours.
 | Athena: `Query exhausted resources` or `bytes scanned limit` | The workgroup cancels queries over 100 MB. The archive is about 1 MB per replay, so check the query filters |
 | `make state` shows no xG line or `xG: 0.00 - 0.00` after a replay | The match was already stored before Phase 4, so every event counted as a duplicate: `make reset-state MATCH=3895232`, then replay again. Also check that CoreStack is updated (Phase 4 Part A, step 3) |
 | `make shots-data` or `make train-xg`: `No module named 'sklearn'` (or numpy) | `python -m pip install -r requirements-model.txt` in the active venv |
+| `make fan-up` fails: `Parameters: [ssm:/matchday/catchup-url-domain] cannot be found` | CoreStack is older than Phase 5: run Phase 5 Part A, step 3 (`make core-up`) first |
+| `make web-up` says `/matchday/fan-site-bucket-name not found` | FanStack is not deployed: Phase 5 Part A, step 4 |
+| `make fan-diff` wants to remove `WebACLId` | You left out `FAN_WEB_ACL=<arn>`. Don't deploy; run it again with the ARN (Phase 5 Part A, step 5) |
+| The page says *Could not reach the match server* | The `/api/*` request failed. Open `https://<your domain>/api/matches/3895232` in the browser: a 404 with `"no state for this match yet"` is fine (no replay yet); `403 Forbidden` means the function URL rejected CloudFront, so check FanStack's two Lambda permissions in **Lambda → `matchday-catchup` → Configuration → Permissions** |
+| The page shows *Live updates not configured* | The catch-up Lambda has no AppSync settings: CoreStack is older than Phase 5, run `make core-up` |
+| The page says *Reconnecting…* all the time | The API key expired (7 days after the last `make core-up`): run `make core-up` and reload the page |
+| The page never updates during a replay, but `make state` does | Check **CloudWatch → Matchday → `PublishFailed`** and the processor log for `Live message not published`. An `AccessDenied` means the processor's role lacks `appsync:EventPublish`: deploy CoreStack again |
+| The page shows the final score as soon as it opens | The state from an earlier replay is still stored: `make reset-state MATCH=3895232` before the next replay |

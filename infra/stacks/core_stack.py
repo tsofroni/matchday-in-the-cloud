@@ -11,12 +11,16 @@ Rule from CLAUDE.md: nothing that bills per hour lives here. That means:
   (log group and email), and the archive bucket with its Glue table and Athena workgroup. The
   event source mapping and the Firehose delivery stream, which are bound to the stream, live in
   MatchdayStack and find these resources by name (ADR 0004).
+- from Phase 5: the AppSync Events API the processor publishes to, and the catch-up Lambda behind
+  a function URL. Both bill per request only. FanStack (the fan page's bucket and CloudFront
+  distribution) finds the function URL through an SSM parameter (ADR 0006).
 """
 
 from pathlib import Path
 
 import jsii
-from aws_cdk import ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import ArnFormat, CfnOutput, Duration, Expiration, Fn, RemovalPolicy, Stack
+from aws_cdk import aws_appsync as appsync
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_budgets as budgets
 from aws_cdk import aws_dynamodb as dynamodb
@@ -38,6 +42,9 @@ from constructs import Construct
 from infra.stacks.names import (
     ARCHIVE_BUCKET_PARAM,
     ARCHIVE_RAW_PREFIX,
+    CATCHUP_FUNCTION_NAME,
+    CATCHUP_URL_DOMAIN_PARAM,
+    EVENTS_API_NAME,
     MATCH_STATE_TABLE_NAME,
     MATCHDAY_STACK_NAME,
     PROCESSOR_DLQ_NAME,
@@ -77,6 +84,10 @@ ATHENA_WORKGROUP = "matchday"
 ATHENA_RESULTS_PREFIX = "athena-results/"
 ATHENA_SCAN_LIMIT_BYTES = 100 * 1024 * 1024  # a match is about 1 MB; Athena bills at least 10 MB
 ARCHIVE_START_DATE = "2026-12-01"
+LIVE_NAMESPACE = "matches"  # same as services/common/live_event.py
+# The fan page's API key is public (it is served to every browser) and can only subscribe. It
+# expires this many days after each deploy of CoreStack; `make core-up` renews it.
+API_KEY_DAYS = 7
 
 SHOTS_PER_TEAM_QUERY = f"""-- Shots and goals per team and match, from the raw archive.
 -- The archive is at-least-once (a replayed match is archived twice), so count distinct events.
@@ -132,6 +143,9 @@ class CoreStack(Stack):
         self.processor = self._add_processor(
             self.match_bucket, self.state_table, self.processor_dlq
         )
+        self.events_api, self.api_key = self._add_events_api()
+        self._let_processor_publish(self.processor, self.events_api)
+        self.catchup = self._add_catchup(self.state_table, self.events_api, self.api_key)
         self.goals_rule = self._add_goal_rule(alert_email)
         self.archive_bucket = self._add_archive_bucket()
         self._add_athena(self.archive_bucket)
@@ -635,3 +649,98 @@ class CoreStack(Stack):
         query.node.add_dependency(table)
         CfnOutput(self, "AthenaWorkGroupName", value=ATHENA_WORKGROUP)
         CfnOutput(self, "ShotsQueryId", value=query.attr_named_query_id)
+
+    # --- Phase 5: live updates for the fan page ----------------------------------------------
+
+    def _add_events_api(self) -> tuple[appsync.EventApi, appsync.CfnApiKey]:
+        """AppSync Events: browsers subscribe with the API key, only IAM principals publish."""
+        api_key = appsync.AppSyncAuthorizationType.API_KEY
+        iam_auth = appsync.AppSyncAuthorizationType.IAM
+        api = appsync.EventApi(
+            self,
+            "EventsApi",
+            api_name=EVENTS_API_NAME,
+            authorization_config=appsync.EventApiAuthConfig(
+                auth_providers=[
+                    appsync.AppSyncAuthProvider(
+                        authorization_type=api_key,
+                        api_key_config=appsync.AppSyncApiKeyConfig(
+                            name="fan-page",
+                            description="Public, subscribe-only key of the fan page",
+                            expires=Expiration.after(Duration.days(API_KEY_DAYS)),
+                        ),
+                    ),
+                    appsync.AppSyncAuthProvider(authorization_type=iam_auth),
+                ],
+                connection_auth_mode_types=[api_key, iam_auth],
+                default_publish_auth_mode_types=[iam_auth],
+                default_subscribe_auth_mode_types=[api_key],
+            ),
+        )
+        self.live_namespace = appsync.ChannelNamespace(
+            self,
+            "MatchesNamespace",
+            api=api,
+            channel_namespace_name=LIVE_NAMESPACE,
+            authorization_config=appsync.NamespaceAuthConfig(
+                publish_auth_mode_types=[iam_auth], subscribe_auth_mode_types=[api_key]
+            ),
+        )
+        CfnOutput(self, "EventsHttpDomain", value=api.http_dns)
+        CfnOutput(self, "EventsRealtimeDomain", value=api.realtime_dns)
+        return api, api.api_keys["fan-page"]
+
+    def _let_processor_publish(self, processor: lambda_.Function, api: appsync.EventApi) -> None:
+        processor.add_environment("EVENTS_HTTP_DOMAIN", api.http_dns)
+        # appsync:EventPublish on the one namespace, nothing else.
+        self.live_namespace.grant_publish(processor)
+
+    def _add_catchup(
+        self, table: dynamodb.Table, api: appsync.EventApi, key: appsync.CfnApiKey
+    ) -> lambda_.Function:
+        """State for a late joiner, behind CloudFront only (function URL with IAM auth)."""
+        fn = lambda_.Function(
+            self,
+            "CatchUp",
+            function_name=CATCHUP_FUNCTION_NAME,
+            description="Current match state and key events for a fan page that joins late",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="services.catchup.handler.lambda_handler",
+            code=lambda_.Code.from_asset(str(REPO_ROOT), exclude=SERVICES_PACKAGE_EXCLUDES),
+            layers=[self._powertools_layer()],
+            memory_size=256,
+            timeout=Duration.seconds(5),
+            tracing=lambda_.Tracing.ACTIVE,
+            log_group=self._log_group("CatchUpLogs", f"/aws/lambda/{CATCHUP_FUNCTION_NAME}"),
+            environment={
+                "TABLE_NAME": table.table_name,
+                "EVENTS_HTTP_DOMAIN": api.http_dns,
+                "EVENTS_REALTIME_DOMAIN": api.realtime_dns,
+                # Public by design: every browser needs it to subscribe (ADR 0006).
+                "EVENTS_API_KEY": key.attr_api_key,
+                "POWERTOOLS_SERVICE_NAME": "catchup",
+                "POWERTOOLS_METRICS_NAMESPACE": "Matchday",
+                "POWERTOOLS_LOG_LEVEL": "INFO",
+            },
+        )
+        # Read only: the STATE item and the event items of one match.
+        fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["dynamodb:GetItem", "dynamodb:Query"], resources=[table.table_arn]
+            )
+        )
+        # AWS_IAM: only requests signed by CloudFront's origin access control get through;
+        # FanStack adds the permission for its distribution.
+        url = fn.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
+        # https://<id>.lambda-url.<region>.on.aws/ -> <id>.lambda-url.<region>.on.aws
+        domain = Fn.select(2, Fn.split("/", url.url))
+        ssm.StringParameter(
+            self,
+            "CatchUpUrlDomainParam",
+            parameter_name=CATCHUP_URL_DOMAIN_PARAM,
+            string_value=domain,
+            description="Domain of the catch-up function URL, the fan page's /api/* origin",
+        )
+        CfnOutput(self, "CatchUpFunctionName", value=fn.function_name)
+        return fn

@@ -13,7 +13,10 @@ The event source mapping (MatchdayStack) delivers up to 100 records, or whatever
    state.py. A goal that was stored, or stored earlier but never announced, becomes a MatchGoal
    event on the default EventBridge bus.
 
-After the batch, the match clock moves to the highest seq seen, once per match.
+After the batch, once per match: the match clock moves to the highest seq seen, and one live
+message (the new state plus the batch's key events) goes to the AppSync Events channel
+/matches/{matchId} for the fan page, see live.py. A failed live message does not fail the batch:
+DynamoDB holds the truth, and the page catches up from it (ADR 0006).
 """
 
 from __future__ import annotations
@@ -41,8 +44,10 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 
 from services.common.envelope import Envelope
 from services.common.key_events import is_key_event
+from services.common.live_event import channel_for, live_event, live_state
 from services.common.xg import XgModel, load_default_model
-from services.processor.enrich import enrich, iso, utc_now
+from services.processor.enrich import enrich, iso, lag_ms, utc_now
+from services.processor.live import LivePublisher
 from services.processor.state import MatchStateStore
 
 logger = Logger()
@@ -63,8 +68,14 @@ class BatchStats:
     duplicates: int = 0
     goals_published: int = 0
     max_lag_ms: float | None = None
+    live_published: int = 0
+    live_failed: int = 0
+    max_publish_lag_ms: float | None = None
     # matchId -> (seq, matchClock, period) of the furthest event in this batch
     clocks: dict[str, tuple[int, str, int]] = field(default_factory=dict)
+    # matchId -> key events of this batch (new or duplicate) and the earliest emittedAt
+    key_events: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    first_emitted: dict[str, str] = field(default_factory=dict)
 
 
 class Processor:
@@ -77,6 +88,7 @@ class Processor:
         bucket: str,
         now: Callable[[], datetime] = utc_now,
         xg_model: XgModel | None = None,
+        live: LivePublisher | None = None,
     ):
         self.store = store
         self.s3 = s3
@@ -84,6 +96,7 @@ class Processor:
         self.bucket = bucket
         self.now = now
         self.xg_model = xg_model or load_default_model()
+        self.live = live or LivePublisher(None)
         self._headers: dict[str, dict[str, Any]] = {}
         self.stats = BatchStats()
 
@@ -104,12 +117,18 @@ class Processor:
         current = stats.clocks.get(envelope.match_id)
         if current is None or envelope.seq > current[0]:
             stats.clocks[envelope.match_id] = (envelope.seq, envelope.match_clock, envelope.period)
+        emitted = envelope.emitted_at
+        first = stats.first_emitted.get(envelope.match_id)
+        if emitted and (first is None or emitted < first):
+            stats.first_emitted[envelope.match_id] = emitted
 
         if not is_key_event(envelope):
             return
         applied = self.store.apply_key_event(enriched, header)
         if not applied:
             stats.duplicates += 1
+        # Duplicates go out again too: the page merges by eventId, so a retried batch is harmless.
+        stats.key_events.setdefault(envelope.match_id, []).append(enriched)
         if enriched["isGoal"] and (
             applied
             or not self.store.goal_published(envelope.match_id, envelope.seq, envelope.event_id)
@@ -167,7 +186,35 @@ class Processor:
         # The clock moves once per batch and match, never backwards, also for partial failures.
         for match_id, (seq, clock, period) in self.stats.clocks.items():
             self.store.advance_clock(match_id, seq, clock, period)
+            self.publish_live(match_id)
         return response
+
+    def publish_live(self, match_id: str) -> None:
+        """One message per match and batch: the state after the batch plus its key events."""
+        if not self.live.enabled:
+            return
+        stats = self.stats
+        try:
+            state = self.store.read_state(match_id)
+            if state is None:  # no key event stored yet, e.g. a replay started mid-match
+                return
+            published = self.now()
+            message = {
+                "type": "update",
+                "matchId": match_id,
+                "state": live_state(state),
+                "events": [live_event(e) for e in stats.key_events.get(match_id, [])],
+                "publishedAt": iso(published),
+            }
+            self.live.publish(channel_for(match_id), message)
+        except Exception:  # the stream must keep moving; the page heals from catch-up
+            stats.live_failed += 1
+            logger.exception("Live message not published", extra={"matchId": match_id})
+            return
+        stats.live_published += 1
+        lag = lag_ms(stats.first_emitted.get(match_id), published)
+        if lag is not None:
+            stats.max_publish_lag_ms = max(stats.max_publish_lag_ms or 0.0, lag)
 
 
 def build_processor() -> Processor:
@@ -176,6 +223,7 @@ def build_processor() -> Processor:
         s3=boto3.client("s3"),
         events=boto3.client("events"),
         bucket=os.environ["MATCH_BUCKET"],
+        live=LivePublisher(os.environ.get("EVENTS_HTTP_DOMAIN")),
     )
 
 
@@ -209,6 +257,13 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
         metrics.add_metric(
             name="EmitToProcessMs", unit=MetricUnit.Milliseconds, value=stats.max_lag_ms
         )
+    if _processor.live.enabled:
+        metrics.add_metric(name="LivePublished", unit=MetricUnit.Count, value=stats.live_published)
+        metrics.add_metric(name="PublishFailed", unit=MetricUnit.Count, value=stats.live_failed)
+    if stats.max_publish_lag_ms is not None:
+        metrics.add_metric(
+            name="EmitToPublishMs", unit=MetricUnit.Milliseconds, value=stats.max_publish_lag_ms
+        )
     logger.info(
         "Batch processed",
         extra={
@@ -218,6 +273,9 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
             "goals": stats.goals_published,
             "failed": failures,
             "maxLagMs": stats.max_lag_ms,
+            "livePublished": stats.live_published,
+            "liveFailed": stats.live_failed,
+            "maxPublishLagMs": stats.max_publish_lag_ms,
         },
     )
     return response

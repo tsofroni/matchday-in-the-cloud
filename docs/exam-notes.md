@@ -160,3 +160,45 @@ shot of a test match is unseen, and hold out the data the model will actually se
 replayed season). The same idea applies to any data with users, sessions or devices: split by the
 entity, not the row.
 </details>
+
+## Phase 5 – Public fan page (2027-01-01)
+
+**Q1. A static website is served from a private S3 bucket through CloudFront. It also has an API on a
+Lambda function URL that only the website should call. Which setup keeps both origins private with
+the least code?**
+
+- A. Make the bucket public, put a secret header on CloudFront and check it in the Lambda code
+- B. Origin access identity (OAI) for both the bucket and the function URL
+- C. Origin access control (OAC) for both: a bucket policy that allows CloudFront for this
+  distribution, and a function URL with AuthType AWS_IAM plus a resource policy for the distribution
+- D. Put the Lambda function in a VPC and the bucket behind a VPC endpoint
+
+<details><summary>Answer</summary>
+
+**C.** OAC signs each origin request with SigV4. The bucket policy and the Lambda resource policy allow
+only `cloudfront.amazonaws.com` with `AWS:SourceArn` set to this distribution, so the origins reject
+everything that doesn't come through it (and through its WAF). OAI is the legacy mechanism: S3 only,
+and it doesn't support Lambda function URLs or SSE-KMS (and the CloudFront flat-rate plans don't
+allow it). A secret header (A) works, but it is a shared secret in code, and the bucket is public. D
+adds per-hour VPC costs and doesn't solve the CloudFront side.
+</details>
+
+**Q2. A public web page receives live updates from AWS AppSync Events. Browsers need a credential to
+subscribe, and only a backend Lambda function may publish. How should the channel namespace be
+configured?**
+
+- A. API key for publish and subscribe; keep the key out of the page's source code
+- B. API key for subscribe only, IAM for publish only, the key short-lived; the Lambda role gets
+  `appsync:EventPublish` on that namespace
+- C. IAM for both; give every browser temporary credentials from an IAM user
+- D. No authorization on subscribe, Cognito user pools for publish
+
+<details><summary>Answer</summary>
+
+**B.** Whatever a browser uses is public, however it is delivered, so the API key may only allow what
+everybody may do: subscribe. Publishing needs IAM, a signed request from the processor's role, scoped
+by the grant to one namespace. A short expiry limits the value of a copied key (here 7 days, renewed
+on every deploy). A leaks publish rights to anyone who opens the developer tools. C would put long-term
+IAM credentials in the page. AppSync Events has no "no authorization" mode (D), and Cognito user pools
+mean a sign-in, which a public page doesn't want.
+</details>

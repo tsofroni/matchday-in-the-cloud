@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matchday in the Cloud – live</title>
+  <meta name="description" content="A replayed football match, live: score, event feed and an xG race chart, pushed from a serverless AWS pipeline.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <header class="top">
+      <p class="eyebrow">Matchday in the Cloud · replay of a real match</p>
+      <p id="connection" class="connection" role="status">Connecting…</p>
+    </header>
+
+    <section class="scoreboard" aria-label="Score">
+      <div class="team team-home">
+        <span class="swatch swatch-home" aria-hidden="true"></span>
+        <span id="home-name" class="team-name">Home</span>
+      </div>
+      <div class="score" aria-live="polite">
+        <span id="home-goals">–</span><span class="dash">:</span><span id="away-goals">–</span>
+      </div>
+      <div class="team team-away">
+        <span id="away-name" class="team-name">Away</span>
+        <span class="swatch swatch-away" aria-hidden="true"></span>
+      </div>
+      <p id="status" class="status">Waiting for kick-off</p>
+      <dl class="facts">
+        <div><dt>xG</dt><dd><span id="home-xg">0.00</span> – <span id="away-xg">0.00</span></dd></div>
+        <div><dt>Shots (on target)</dt><dd><span id="home-shots">0 (0)</span> – <span id="away-shots">0 (0)</span></dd></div>
+        <div><dt>Cards</dt><dd><span id="home-cards">0</span> – <span id="away-cards">0</span></dd></div>
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="race-title">
+      <div class="panel-head">
+        <h2 id="race-title">xG race</h2>
+        <p class="subtitle">Expected goals added up shot by shot · dots are goals</p>
+      </div>
+      <ul class="legend" aria-label="Legend">
+        <li><span class="swatch swatch-home" aria-hidden="true"></span><span id="legend-home">Home</span></li>
+        <li><span class="swatch swatch-away" aria-hidden="true"></span><span id="legend-away">Away</span></li>
+      </ul>
+      <div class="chart-wrap">
+        <svg id="race" class="race" role="img" aria-labelledby="race-title"></svg>
+        <div id="tooltip" class="tooltip" hidden></div>
+      </div>
+      <details class="table-view">
+        <summary>Show the shots as a table</summary>
+        <table>
+          <thead><tr><th>Clock</th><th>Team</th><th>Player</th><th>Outcome</th><th class="num">xG</th></tr></thead>
+          <tbody id="shot-rows"></tbody>
+        </table>
+      </details>
+    </section>
+
+    <section class="panel" aria-labelledby="feed-title">
+      <div class="panel-head">
+        <h2 id="feed-title">Live feed</h2>
+        <p id="latency" class="latency" hidden></p>
+      </div>
+      <ol id="feed" class="feed" aria-live="polite"></ol>
+    </section>
+
+    <footer class="foot">
+      <p>Match data: <a href="https://github.com/statsbomb/open-data">StatsBomb open data</a>. xG: this project's own model, not StatsBomb's.</p>
+      <p>A learning project, not affiliated with the Bundesliga, the DFL, any club or Bundesliga Match Facts.
+        <a href="https://github.com/tsofroni/matchday-in-the-cloud">How it is built</a>.</p>
+    </footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

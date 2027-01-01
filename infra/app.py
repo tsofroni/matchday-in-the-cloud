@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CDK entry point: CoreStack (always on) and MatchdayStack (deployed per replay session)."""
+"""CDK entry point: CoreStack (always on), MatchdayStack (per session), FanStack (fan page)."""
 
 import os
 import sys
@@ -12,13 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import aws_cdk as cdk  # noqa: E402
 
 from infra.stacks.core_stack import CoreStack  # noqa: E402
+from infra.stacks.fan_stack import FanStack  # noqa: E402
 from infra.stacks.matchday_stack import MatchdayStack  # noqa: E402
 
 REGION = "eu-central-1"
 
 
 def build_app(app: cdk.App) -> cdk.App:
-    """Add both stacks and the project tag to the given app."""
+    """Add the three stacks and the project tag to the given app."""
     budget_email = app.node.try_get_context("budgetEmail")
     if not budget_email:
         raise ValueError(
@@ -43,6 +44,16 @@ def build_app(app: cdk.App) -> cdk.App:
         "MatchdayStack",
         env=env,
         description="Matchday in the Cloud: per-session stream and match clock. Destroy after use.",
+    )
+
+    FanStack(
+        app,
+        "FanStack",
+        env=env,
+        # Set after subscribing the distribution to CloudFront's Free plan in the console, so a
+        # redeploy keeps the web ACL the plan attached (make fan-up FAN_WEB_ACL=<arn>).
+        web_acl_arn=app.node.try_get_context("fanWebAclArn") or None,
+        description="Matchday in the Cloud: public fan page (S3 + CloudFront, Free plan).",
     )
 
     # Cost allocation tag on every taggable resource, set once for the whole app.

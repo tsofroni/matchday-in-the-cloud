@@ -238,6 +238,23 @@ class MatchStateStore:
         )
         return [from_dynamo(item) for item in response["Items"]]
 
+    def all_events(self, match_id: str) -> list[dict[str, Any]]:
+        """Every key event of a match in match order (about 50 small items, one or two pages)."""
+        kwargs: dict[str, Any] = {
+            "TableName": self.table,
+            "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": to_dynamo(
+                {":pk": match_pk(match_id), ":prefix": EVENT_PREFIX}
+            ),
+        }
+        events: list[dict[str, Any]] = []
+        while True:
+            page = self.client.query(**kwargs)
+            events.extend(from_dynamo(item) for item in page["Items"])
+            if "LastEvaluatedKey" not in page:
+                return events
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
 
 def _is_duplicate(error: ClientError) -> bool:
     if error.response["Error"]["Code"] != "TransactionCanceledException":

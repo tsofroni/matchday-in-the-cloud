@@ -1,7 +1,7 @@
-"""Matchday in the Cloud: the serverless learning model, as built and as planned.
+"""Matchday in the Cloud: the serverless learning model, as built (Phases 0-5).
 
-Solid lines: deployed and tested (Phases 0-4). Dashed lines and "(Phase n)": planned (docs/plan.md).
-The orange cluster is MatchdayStack, the only part billed per hour; every other AWS cluster belongs
+The orange cluster is MatchdayStack, the only part billed per hour. FanStack holds the public page
+(CloudFront on the flat-rate Free plan with WAF, and its S3 bucket); every other AWS cluster belongs
 to CoreStack, drawn as several groups so the data flows left to right. Render with `make diagrams`.
 """
 
@@ -14,8 +14,6 @@ from _common import (
     HOURLY_CLUSTER,
     NODE_ATTR,
     OUT_DIR,
-    PLANNED,
-    PLANNED_CLUSTER,
     SUB_CLUSTER,
 )
 from diagrams import Cluster, Diagram, Edge
@@ -33,8 +31,8 @@ from diagrams.programming.language import Python
 
 TITLE = (
     "Matchday in the Cloud: a serverless learning model (eu-central-1)\n"
-    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-4). "
-    "Dashed: planned (Phase 5)."
+    "4,159 events per match from StatsBomb open data, pushed live to a public fan page "
+    "(Phases 0-5)."
 )
 
 with Diagram(
@@ -53,7 +51,7 @@ with Diagram(
 
     with Cluster("Local machine", graph_attr=EXTERNAL_CLUSTER):
         tail = Python("make tail\nchecks order by seq")
-    fans = Users("Fans in the browser\n(Phase 5)")
+    fans = Users("Fans in the browser\nscore, feed, xG race")
 
     with Cluster("AWS", graph_attr=AWS_CLUSTER):
         with Cluster("CoreStack: replay (no hourly cost)", graph_attr=SUB_CLUSTER):
@@ -78,10 +76,13 @@ with Diagram(
             archive = S3("Raw archive\nraw/dt=YYYY-MM-DD/")
             athena = Athena("Glue table + Athena\nshots per team")
 
-        with Cluster("CoreStack: fan page (planned)", graph_attr=PLANNED_CLUSTER):
-            appsync = Appsync("AppSync Events\n/matches/{id} (Phase 5)")
-            catch_up = Lambda("Catch-up URL\n(Phase 5)")
-            cdn = CloudFront("CloudFront + WAF\nS3 fan page (Phase 5)")
+        with Cluster("CoreStack: live updates (no hourly cost)", graph_attr=SUB_CLUSTER):
+            appsync = Appsync("AppSync Events\n/matches/{id}\nIAM publish, API key subscribe")
+            catch_up = Lambda("Catch-up\nfunction URL, IAM auth")
+
+        with Cluster("FanStack: public page (CloudFront Free plan)", graph_attr=SUB_CLUSTER):
+            cdn = CloudFront("CloudFront + WAF\nrate limit, 2 s cache on /api")
+            site = S3("Site bucket\nweb/ (OAC)")
 
         with Cluster("CoreStack: guardrails", graph_attr=SUB_CLUSTER):
             budget = Budgets("Budget\n$5 forecast, $15 actual")
@@ -89,7 +90,7 @@ with Diagram(
             watchdog = Lambda("Stack watchdog")
             alerts = SNS("Email alerts")
 
-    # Built: Phases 0-4
+    # Phases 0-4
     statsbomb >> Edge(label="download, convert", **BUILT) >> generator
     generator >> Edge(label="upload", **BUILT) >> match_bucket
     generator >> Edge(label="start execution", **BUILT) >> clock
@@ -107,8 +108,10 @@ with Diagram(
     stream >> Edge(label="after 3 retries", **BUILT) >> dlq
     stream >> Edge(**BUILT) >> firehose >> Edge(**BUILT) >> archive >> Edge(**BUILT) >> athena
 
-    # Planned: Phase 5
-    processor >> Edge(label="publish", **PLANNED) >> appsync
-    state >> Edge(label="current state", **PLANNED) >> catch_up >> Edge(**PLANNED) >> cdn
-    appsync >> Edge(label="live push", **PLANNED) >> fans
-    cdn >> Edge(label="page, late joiners", **PLANNED) >> fans
+    # Phase 5: the fan page
+    processor >> Edge(label="one message per batch\n(SigV4 POST)", **BUILT) >> appsync
+    state >> Edge(label="state + key events", **BUILT) >> catch_up
+    catch_up >> Edge(label="/api/* (OAC)", **BUILT) >> cdn
+    site >> Edge(label="/ (OAC)", **BUILT) >> cdn
+    appsync >> Edge(label="WebSocket push", **BUILT) >> fans
+    cdn >> Edge(label="page, catch-up", **BUILT) >> fans

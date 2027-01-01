@@ -5,7 +5,8 @@
 PYTHON ?= python
 CDK_VERSION ?= 2.1151.0
 CDK := npx --yes aws-cdk@$(CDK_VERSION)
-CDK_CONTEXT = -c budgetEmail=$(BUDGET_EMAIL)
+# FAN_WEB_ACL: the web ACL the CloudFront Free plan attached (Phase 5); kept on every FanStack deploy.
+CDK_CONTEXT = -c budgetEmail=$(BUDGET_EMAIL) $(if $(FAN_WEB_ACL),-c fanWebAclArn=$(FAN_WEB_ACL))
 
 # Guard for every target that synthesizes the CDK app.
 require-email = $(if $(BUDGET_EMAIL),,$(error BUDGET_EMAIL is not set. Example: make $@ BUDGET_EMAIL=you@example.com))
@@ -17,7 +18,7 @@ show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts g
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
 	convert replay-local upload tail state reset-state poison dlq shots diagrams \
-	shots-data train-xg notebook
+	shots-data train-xg notebook fan-up fan-diff web-up web-local web-demo fan-url latency
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
@@ -25,6 +26,7 @@ help:
 	@echo Cloud, AWS_PROFILE: upload MATCH=3895232 - replay MATCH=3895232 SPEED=10 - tail MATCH=3895232
 	@echo Phase 3, AWS_PROFILE: state MATCH=3895232 - reset-state - poison - dlq - shots
 	@echo Phase 4, local, needs requirements-model.txt: shots-data - train-xg - notebook
+	@echo Phase 5: fan-up FAN_WEB_ACL=arn - fan-diff - web-up - fan-url - latency - web-demo and web-local, no AWS
 	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
@@ -78,6 +80,41 @@ matchday-down:
 	$(require-profile)
 	$(show-account)
 	$(CDK) destroy MatchdayStack --force $(CDK_CONTEXT)
+
+# Fan page (Phase 5, ADR 0006). FanStack is free on CloudFront's Free plan; after subscribing it in
+# the console, always pass FAN_WEB_ACL=<web ACL ARN> so a redeploy keeps the plan's web ACL.
+fan-diff:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) diff FanStack $(CDK_CONTEXT)
+
+fan-up:
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) deploy FanStack $(CDK_CONTEXT)
+
+web-up:
+	$(require-profile)
+	$(show-account)
+	$(PYTHON) -m generator web-up
+
+fan-url:
+	$(require-profile)
+	$(PYTHON) -m generator fan-url --match $(MATCH)
+
+MINUTES ?= 120
+latency:
+	$(require-profile)
+	$(PYTHON) -m generator latency --minutes $(MINUTES)
+
+# The page with a recorded match (web/demo.json), no AWS: open http://localhost:8000/?demo=1
+web-demo:
+	$(PYTHON) -m generator demo-page
+
+web-local:
+	$(PYTHON) -m http.server 8000 --directory web
 
 # Local generator (Phase 1, no AWS). MATCH=synthetic generates a random match instead.
 MATCH ?= 3895232

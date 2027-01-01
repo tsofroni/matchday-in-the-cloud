@@ -14,6 +14,11 @@ Phase 3 (needs AWS_PROFILE):
   python -m generator poison --match 3895232          put one unreadable record on the stream
   python -m generator dlq                             failed batches and the records they point to
   python -m generator shots                           Athena: shots per team from the archive
+Phase 5 (needs AWS_PROFILE):
+  python -m generator web-up                          upload web/ to the fan page, invalidate
+  python -m generator fan-url --match 3895232         the fan page link
+  python -m generator latency --minutes 120           p50/p95/p99 emit-to-process and -publish
+  python -m generator demo-page                       web/demo.json for ?demo=1, no AWS
 """
 
 from __future__ import annotations
@@ -232,6 +237,53 @@ def cmd_shots(_: argparse.Namespace) -> int:
     return 0
 
 
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+
+def cmd_web_up(_: argparse.Namespace) -> int:
+    from generator import cloud
+
+    settings = cloud.fan_settings(cloud.client("ssm"))
+    uploaded, deleted = cloud.upload_site(
+        cloud.client("s3"),
+        cloud.client("cloudfront"),
+        settings["bucket"],
+        settings["distribution"],
+        WEB_DIR,
+    )
+    print(f"Uploaded {len(uploaded)} files: {', '.join(uploaded)}")
+    if deleted:
+        print(f"Deleted {len(deleted)} old files: {', '.join(deleted)}")
+    print("Invalidated /* (takes about a minute).")
+    print(f"Fan page: https://{settings['domain']}/")
+    return 0
+
+
+def cmd_fan_url(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    settings = cloud.fan_settings(cloud.client("ssm"))
+    print(f"https://{settings['domain']}/?match={args.match}")
+    return 0
+
+
+def cmd_latency(args: argparse.Namespace) -> int:
+    from generator import cloud
+
+    results = cloud.latency(cloud.client("cloudwatch"), minutes=args.minutes)
+    for line in cloud.format_latency(results, args.minutes):
+        print(line)
+    return 0
+
+
+def cmd_demo_page(_: argparse.Namespace) -> int:
+    from generator.demo_page import write_demo
+
+    path = write_demo()
+    print(f"Wrote {path}. Open http://localhost:8000/?demo=1 after make web-local.")
+    return 0
+
+
 def _cloud_errors(func):
     def wrapper(args: argparse.Namespace) -> int:
         from generator.cloud import CloudError
@@ -346,6 +398,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("shots", help="Athena: shots per team from the archive (AWS)").set_defaults(
         func=_cloud_errors(cmd_shots)
     )
+
+    sub.add_parser("web-up", help="upload web/ to the fan page bucket (AWS)").set_defaults(
+        func=_cloud_errors(cmd_web_up)
+    )
+    fan_url = sub.add_parser("fan-url", help="print the fan page link (AWS)")
+    fan_url.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
+    fan_url.set_defaults(func=_cloud_errors(cmd_fan_url))
+    lat = sub.add_parser("latency", help="p50/p95/p99 of the processor lag metrics (AWS)")
+    lat.add_argument("--minutes", type=int, default=120, help="window, default 120")
+    lat.set_defaults(func=_cloud_errors(cmd_latency))
+    sub.add_parser(
+        "demo-page", help="write web/demo.json from the test fixture (needs requirements-dev)"
+    ).set_defaults(func=cmd_demo_page)
     return parser
 
 

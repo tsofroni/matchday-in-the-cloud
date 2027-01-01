@@ -28,12 +28,13 @@ processor Lambda ──► DynamoDB match state ◄── catch-up Lambda (late 
 AppSync Events /matches/{matchId} ──► static fan page (S3 + CloudFront + WAF)
 ```
 
-Two CDK stacks keep idle cost near zero:
+Three CDK stacks keep idle cost near zero:
 
 | Stack | Lifetime | What is in it |
 |---|---|---|
-| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock, processor Lambda, DynamoDB match state, DLQ, MatchGoal rule (log group and email), archive bucket, Glue table and Athena workgroup; later AppSync and the fan page. Nothing billed per hour. |
+| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock, processor Lambda, DynamoDB match state, DLQ, MatchGoal rule (log group and email), archive bucket, Glue table and Athena workgroup, AppSync Events API and the catch-up Lambda. Nothing billed per hour. |
 | **MatchdayStack** | one replay session | The 1-shard Kinesis stream ($0.018 per hour, the only hourly cost) and what is bound to it: the processor's event source mapping and the Firehose archive. **Destroy after every session.** |
+| **FanStack** | always on | The public fan page: a private S3 bucket behind CloudFront on the flat-rate Free plan (WAF rate limit included, $0). Its own stack because the plan and its web ACL are set up in the console ([ADR 0006](docs/adr/0006-fan-page.md)). |
 
 ## Status
 
@@ -44,7 +45,7 @@ Two CDK stacks keep idle cost near zero:
 | 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
 | 3 | Processing and match state | ✅ done (two replays, one fingerprint; poisoned record in the DLQ; Athena 14-9 shots; goal to EventBridge in 1.1 s; [ADR 0004](docs/adr/0004-processing-and-match-state.md)) |
 | 4 | The xG model | ✅ done (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; live state shows xG 1.01 - 0.87 next to 3-0; [ADR 0005](docs/adr/0005-xg-model.md)) |
-| 5 | The live fan page | |
+| 5 | The live fan page | 🛠️ built ([ADR 0006](docs/adr/0006-fan-page.md)); cloud run and latency numbers pending |
 | 6 | Limits, costs and lessons | |
 
 The full plan with "done when" checks is in [docs/plan.md](docs/plan.md).
@@ -114,6 +115,24 @@ make shots-data ; make train-xg                  # optional: about 8 GB streamed
 ```
 
 Walkthrough: [model/train_xg.ipynb](model/train_xg.ipynb). Design: [ADR 0005](docs/adr/0005-xg-model.md).
+
+### The live fan page (Phase 5)
+
+The processor publishes one message per batch (state plus new key events) to the AppSync Events channel
+`/matches/{matchId}`. The page subscribes over a WebSocket, and a browser that joins late first reads
+the current state from a catch-up Lambda behind CloudFront. Score, xG race chart and event feed, in
+vanilla JavaScript with no build step ([web/](web/)).
+
+```powershell
+make web-demo ; make web-local     # no AWS: open http://localhost:8000/?demo=1
+make fan-up BUDGET_EMAIL=you@example.com ; make web-up ; make fan-url   # free, see the setup guide
+make latency                       # p50/p95/p99 from CloudWatch after a replay
+```
+
+| Latency per batch (CloudWatch, one 10x replay) | p50 | p95 | p99 |
+|---|---|---|---|
+| Emitted → processed (`EmitToProcessMs`) | pending | pending | pending |
+| Emitted → published to the page (`EmitToPublishMs`) | pending | pending | pending |
 
 > **Cost warning:** MatchdayStack holds a Kinesis shard billed per hour ($0.018, even when idle).
 > Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails
