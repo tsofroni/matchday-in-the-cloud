@@ -8,5 +8,10 @@
   with `python -m generator convert --match 3895232 --key-events --out tests/fixtures/match_small.json`.
   It keeps only the key events (period markers, shots, cards, substitutions), 47 of the match's 4,159.
 
-Data source for `match_small.json`: [StatsBomb Open Data](https://github.com/statsbomb/open-data), used
+- `xg_known_shots.json`: 5 shots from matches the xG model never saw (Stanišić's and Frimpong's goals in
+  3895232, a header, the longest shot of the held-out season and a penalty), with the probability
+  scikit-learn gave each one. Written by `make train-xg`; `tests/services/test_xg.py` checks that the
+  pure-Python scorer reproduces them.
+
+Data source for `match_small.json` and `xg_known_shots.json`: [StatsBomb Open Data](https://github.com/statsbomb/open-data), used
 under its licence with attribution. The full raw files stay in `data/`, which is git-ignored.
