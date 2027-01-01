@@ -165,6 +165,10 @@ nothing billable behind.
 - **Done when:** two browsers watch the same replay live, a browser that joins at minute 60 shows the correct
   state, and p95 end-to-end latency is measured and published in the README.
 - **Post angle:** "From pitch to phone in under a second", with a screen recording and real latency numbers.
+- **Built differently on purpose:** the distribution and its bucket live in a third stack, FanStack,
+  because the CloudFront flat-rate Free plan and its web ACL are set up in the console. The account's
+  Lambda quota is 10 concurrent executions, so no reserved concurrency: a 2 s edge cache on catch-up and
+  the WAF rate limit take its place (ADR 0006).
 
 ### Phase 6 – Full-time analysis: limits, costs and lessons
 - **Build:** a synthetic positional-data mode (22 players and the ball at 25 frames a second) to load-test the
@@ -210,7 +214,7 @@ Guardrails built in Phase 0:
 - Cost allocation tag `project=matchday` on every resource, set once at the CDK app level.
 - `make matchday-up` and `make matchday-down`; the README says to run down after every session.
 - A scheduled Lambda in CoreStack that emails if MatchdayStack has existed for more than 6 hours.
-- Reserved concurrency of 5 on public-facing Lambdas (Phase 5), and a WAF rate limit on the fan page.
+- A WAF rate limit on the fan page and a 2 s edge cache on catch-up (Phase 5). Reserved concurrency of 5 was planned, but the account quota of 10 concurrent executions does not allow it (ADR 0006).
 
 ### Public fan page: estimated cost
 

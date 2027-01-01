@@ -7,15 +7,15 @@ It is a learning model inspired by Bundesliga Match Facts powered by AWS, not a 
 ## Architecture (one line per hop)
 generator (Step Functions match clock + publisher Lambda) -> Kinesis (1 shard, partition key matchId)
 -> processor Lambda -> DynamoDB match state + EventBridge "goal" events + Firehose -> S3 archive
--> AppSync Events channel /matches/{matchId} -> static fan page (S3 + CloudFront)
-Late joiners read current state from a catch-up Lambda function URL.
+-> AppSync Events channel /matches/{matchId} (one message per batch) -> static fan page (S3 + CloudFront)
+Late joiners read current state from a catch-up Lambda function URL behind the same CloudFront.
 
 ## Repository layout
-- infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock, processor, match state table, DLQ, goal rule, archive, Glue/Athena) and MatchdayStack (the Kinesis stream plus its event source mapping and Firehose, deployed per session); shared fixed names in infra/stacks/names.py
+- infra/            AWS CDK v2 app in Python. Three stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock, processor, match state table, DLQ, goal rule, archive, Glue/Athena, AppSync Events API, catch-up Lambda), MatchdayStack (the Kinesis stream plus its event source mapping and Firehose, deployed per session) and FanStack (site bucket + CloudFront, subscribed to the Free plan in the console; ADR 0006); shared fixed names in infra/stacks/names.py
 - services/         Python 3.13 Lambda handlers, one folder per function, shared code in services/common/
 - generator/        Python package: StatsBomb converter, local replay CLI, synthetic match mode
 - model/            xG download and training scripts, notebook, results/ (metrics, plots); the exported model is services/common/xg_model.json
-- web/              static fan page, vanilla HTML/CSS/JS, no build step
+- web/              static fan page, vanilla HTML/CSS/JS, no build step; web/demo.json = recorded live messages for ?demo=1
 - tests/            pytest unit tests; tests/fixtures/ holds one small recorded match
 - docs/             architecture notes, decisions (docs/adr/), post drafts per phase
 
@@ -37,6 +37,10 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make poison MATCH=<id>   put one unreadable record on the stream; make dlq shows the DLQ pointer and the record
 - make shots               Athena named query: shots per team from the Firehose archive
 - make shots-data / make train-xg / make notebook   xG training, local only (requirements-model.txt); train-xg rewrites services/common/xg_model.json and tests/fixtures/xg_known_shots.json
+- make fan-up / make fan-diff   deploy or diff FanStack; after the Free plan subscription always add FAN_WEB_ACL=<web ACL ARN>
+- make web-up / make fan-url MATCH=<id>   upload web/ and invalidate; print the page link
+- make latency [MINUTES=120]   p50/p95/p99 of EmitToProcessMs and EmitToPublishMs from CloudWatch
+- make web-demo / make web-local   regenerate web/demo.json (needs requirements-dev) / serve web/ on :8000, open ?demo=1
 - make diagrams           render docs/diagrams/*.png (requirements-docs.txt + Graphviz); keep docs/architecture.md in sync when the architecture changes
 - python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
 - python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting
