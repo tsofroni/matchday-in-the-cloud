@@ -128,3 +128,35 @@ at-least-once delivery. The price is twice the write units for those items. That
 because only 47 key events per match go through it; passes only move the clock, once per
 batch.
 </details>
+
+## Phase 4 – The xG model (2027-01-01)
+
+**Q1. A team has a small logistic-regression model (seven coefficients) that scores about 25 events
+per hour, in bursts. Latency must stay under 100 ms, and the model should cost nothing while no match
+is being played. Which option meets these requirements at the lowest cost?**
+
+- A. A SageMaker real-time endpoint on the smallest instance type
+- B. SageMaker Serverless Inference, called from the Lambda function that processes the events
+- C. The coefficients shipped with the Lambda function that processes the events, scored in code
+- D. A SageMaker batch transform job that runs once per match
+
+<details><summary>Answer</summary>
+
+**C.** Seven coefficients are a dot product and a sigmoid: microseconds of work inside an invocation
+that already runs. A (real-time endpoint) bills for every hour its instance runs, even idle. B has
+no idle cost, but it adds a network call per event and cold starts of several seconds after idle time,
+which breaks the latency goal. D is not real time. SageMaker earns its place with large models, GPUs,
+managed A/B tests or frequent retraining, not for a model that fits in a JSON file.
+</details>
+
+**Q2. A model is trained on shots from many matches and evaluated on a random 20% of the shots. The
+test score looks better than it turns out in production. What is the most likely cause, and the fix?**
+
+<details><summary>Answer</summary>
+
+Leakage through correlated rows: shots from the same match share teams, goalkeepers and game state,
+so a random split puts near-duplicates on both sides. Split by **group** (here by match), so that every
+shot of a test match is unseen, and hold out the data the model will actually serve (here, the
+replayed season). The same idea applies to any data with users, sessions or devices: split by the
+entity, not the row.
+</details>

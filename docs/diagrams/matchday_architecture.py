@@ -1,6 +1,6 @@
 """Matchday in the Cloud: the serverless learning model, as built and as planned.
 
-Solid lines: deployed and tested (Phases 0-3). Dashed lines and "(Phase n)": planned (docs/plan.md).
+Solid lines: deployed and tested (Phases 0-4). Dashed lines and "(Phase n)": planned (docs/plan.md).
 The orange cluster is MatchdayStack, the only part billed per hour; every other AWS cluster belongs
 to CoreStack, drawn as several groups so the data flows left to right. Render with `make diagrams`.
 """
@@ -33,8 +33,8 @@ from diagrams.programming.language import Python
 
 TITLE = (
     "Matchday in the Cloud: a serverless learning model (eu-central-1)\n"
-    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-3). "
-    "Dashed: planned (Phases 4-5)."
+    "4,159 events per match from StatsBomb open data. Solid: built (Phases 0-4). "
+    "Dashed: planned (Phase 5)."
 )
 
 with Diagram(
@@ -69,7 +69,7 @@ with Diagram(
             firehose = KinesisDataFirehose("Firehose\n60 s buffer, gzip")
 
         with Cluster("CoreStack: processing (no hourly cost)", graph_attr=SUB_CLUSTER):
-            processor = Lambda("Processor\nenrich, state, goals\n(xG in Phase 4)")
+            processor = Lambda("Processor\nenrich, xG, state, goals")
             dlq = SQS("DLQ\npointers to failed records")
             state = Dynamodb("Match state\nidempotent transactions")
             goals = Eventbridge("Default bus\nMatchGoal events")
@@ -89,7 +89,7 @@ with Diagram(
             watchdog = Lambda("Stack watchdog")
             alerts = SNS("Email alerts")
 
-    # Built: Phases 0-3
+    # Built: Phases 0-4
     statsbomb >> Edge(label="download, convert", **BUILT) >> generator
     generator >> Edge(label="upload", **BUILT) >> match_bucket
     generator >> Edge(label="start execution", **BUILT) >> clock
@@ -107,7 +107,7 @@ with Diagram(
     stream >> Edge(label="after 3 retries", **BUILT) >> dlq
     stream >> Edge(**BUILT) >> firehose >> Edge(**BUILT) >> archive >> Edge(**BUILT) >> athena
 
-    # Planned: Phases 4-5
+    # Planned: Phase 5
     processor >> Edge(label="publish", **PLANNED) >> appsync
     state >> Edge(label="current state", **PLANNED) >> catch_up >> Edge(**PLANNED) >> cdn
     appsync >> Edge(label="live push", **PLANNED) >> fans

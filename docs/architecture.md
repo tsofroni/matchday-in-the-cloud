@@ -60,7 +60,7 @@ flowchart LR
 
 ![Matchday in the Cloud architecture](diagrams/architecture-matchday.png)
 
-Solid lines are built and tested (Phases 0–3); dashed lines are planned (Phases 4–5,
+Solid lines are built and tested (Phases 0–4); dashed lines are planned (Phase 5,
 [docs/plan.md](plan.md)). The orange box is **MatchdayStack**, deployed for a replay session and
 destroyed afterwards. It holds the only part billed per hour, the Kinesis shard, plus the two consumers
 bound to the stream: the event source mapping of the processor and the Firehose archive. Everything
@@ -85,7 +85,7 @@ flowchart LR
     fh["Firehose<br/>60 s, gzip"]
   end
   subgraph core2["CoreStack: processing"]
-    proc["Lambda processor<br/>(xG in Phase 4)"]
+    proc["Lambda processor<br/>(state, goals, xG)"]
     ddb[("DynamoDB match state")]
     eb["EventBridge MatchGoal"]
     goal["Log group + email"]

@@ -22,6 +22,7 @@ MatchdayStack holds the only resource billed per hour (the Kinesis stream, from 
 Phase 3, the two consumers bound to it. Deploy it only for a replay session, as described in
 [Phase 2](#phase-2--the-match-clock-in-the-cloud) and
 [Phase 3](#phase-3--processing-match-state-and-the-archive).
+[Phase 4](#phase-4--my-own-xg-model) adds xG to the processor and nothing new that bills.
 
 ---
 
@@ -751,6 +752,161 @@ from step 2 until step 10.
 
 ---
 
+## Phase 4 — My own xG model
+
+Phase 4 gives every shot an expected-goals (xG) value: the probability that it becomes a goal. The
+model is a logistic regression trained **on your laptop** on 66,000 free StatsBomb shots. It is exported as
+a handful of numbers (`services/common/xg_model.json`), and the processor Lambda computes xG from them
+in pure Python. There is no ML endpoint, so nothing new bills. Design choices are in
+[ADR 0005](adr/0005-xg-model.md).
+
+You check that the live state shows xG next to the score. The model, its Brier score and the
+calibration plot are already committed, so training it yourself is optional.
+
+### What gets billed, and what does not
+
+| Part | Where | Billed when | Cost for this project |
+|---|---|---|---|
+| Training (download, fit, plots) | your laptop | never | $0; about 8 GB of downloads |
+| xG in `matchday-processor` | CoreStack | only when invoked (no new resources) | a few microseconds per shot: $0 |
+| xG counters in the STATE item | CoreStack | per write, as in Phase 3 | same number of writes as Phase 3: < $0.001 per replay |
+| **Kinesis stream `matchday-events`** | **MatchdayStack** | **every hour it exists** | **$0.018 per hour**, as in Phases 2 and 3 |
+
+Prices: AWS price list for eu-central-1, January 2027. A SageMaker real-time endpoint for the same model
+would bill every hour it exists, even idle (see ADR 0005). Here, the stream stays the only
+hourly cost. One replay session costs about $0.02.
+
+| Part | What you do | Billed? | Time |
+|---|---|---|---|
+| **A** (today) | Optional: train the model yourself. Update CoreStack | No | ~10 min, +10 min to train |
+| **B** (another day) | Deploy MatchdayStack, reset the state, one replay, `make state`, screenshots, **tear down** | Yes, ~$0.02 | ~30 min |
+
+---
+
+### Part A — Train (optional) and deploy the free part
+
+1. **Get the Phase 4 code** after the pull request is merged:
+
+   ```powershell
+   git switch main
+   git pull
+   .venv\Scripts\Activate.ps1
+   make install
+   make test
+   ```
+
+2. **Optional: reproduce the model.** It needs the training libraries (scikit-learn, matplotlib and
+   Jupyter). Install them in the venv; they never go to Lambda:
+
+   ```powershell
+   python -m pip install -r requirements-model.txt
+   make shots-data
+   make train-xg
+   ```
+
+   `make shots-data` reads every men's match in the StatsBomb open data (about 2,650). It streams about
+   8 GB and keeps only the shots: about 45 MB in `data/shots/`, which is git-ignored. It took about 5
+   minutes on a fast connection. If it is interrupted, run it again: it skips what it already has.
+
+   `make train-xg` prints the Brier scores and rewrites `services/common/xg_model.json`,
+   `model/results/` and `tests/fixtures/xg_known_shots.json`. Expected:
+
+   ```text
+   Trained on 52,435 shots from 2,094 matches; tested on 14,143 shots from 557 matches.
+     mine       Brier 0.0802  log loss 0.2803
+     statsbomb  Brier 0.0750  log loss 0.2631
+     constant   Brier 0.0955  log loss 0.3400
+   ```
+
+   Training is deterministic: `git status` then shows changes only in the training date, or in the
+   numbers if StatsBomb has added matches since. To browse the results, run
+   `python -m jupyter notebook model/train_xg.ipynb`; `make notebook` re-runs it in place.
+
+3. **Sign in, review the diff and deploy CoreStack:**
+
+   ```powershell
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   make diff BUDGET_EMAIL=you@example.com
+   make core-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected diff: **no new resources**. The processor's code asset changes (it now contains
+   `xg_model.json`), and the goal rule's email template gains `xgText`. If MatchdayStack is not
+   deployed, the diff lists it as new; **do not deploy it today**.
+
+Part A is done. Nothing billed by the hour is running.
+
+---
+
+### Part B — Replay with xG (billed, about 30 minutes, tear down at the end)
+
+1. **Start of the session:** `git pull`, activate the venv, `aws login --profile matchday`,
+   `$env:AWS_PROFILE = "matchday"`.
+
+2. **Reset the stored match.** The Phase 3 replays left the state of match 3895232 in DynamoDB. Every
+   event would count as a duplicate, and no xG would be added. This step is free:
+
+   ```powershell
+   make reset-state MATCH=3895232
+   ```
+
+3. **Deploy MatchdayStack. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+4. **One replay at 10x** (about 11 minutes), with `make tail MATCH=3895232` in a second terminal if you
+   like:
+
+   ```powershell
+   make replay MATCH=3895232
+   ```
+
+   The goal emails now name the chance: `Goal! Bayer Leverkusen scores at 17:35 (Josip Stanišić,
+   xG 0.16). Bayer Leverkusen 1-0 Bayern Munich.` 📸 Screenshot one; hide your address.
+
+5. **xG next to the score:**
+
+   ```powershell
+   make state MATCH=3895232
+   ```
+
+   Expected at full time:
+
+   ```text
+   Bayer Leverkusen 3-0 Bayern Munich   Full time, clock 95:41, period 2
+   xG:                1.01 - 0.87
+   shots (on target): 14 (9) - 9 (1)
+   ...
+      94:38  Shot           Bayer Leverkusen   Jeremie Frimpong         Goal  GOAL  xG 0.00
+   ```
+
+   Three goals from chances worth about one: StatsBomb's own xG says 1.03 - 0.62.
+   ✅ Done-when check. 📸 Screenshot it. Also screenshot **DynamoDB → `matchday-match-state` → the STATE
+   item**, which shows `homeXg` and `awayXg`, and one shot item with its `xg`.
+
+6. **Tear down. ⏱ Billing stops here.**
+
+   ```powershell
+   make matchday-down BUDGET_EMAIL=you@example.com
+   aws kinesis list-streams --region eu-central-1
+   aws firehose list-delivery-streams --region eu-central-1
+   ```
+
+   Both lists must be empty.
+
+#### When to tear down
+
+The same rules as Phase 3: at the end of the session, not in the 60 seconds after a replay (Firehose),
+and before any break longer than an hour. The watchdog emails you after 6 hours.
+
+📸 Before closing: screenshots go to `docs/posts/phase-4/`. Write the numbers in
+`docs/posts/phase-4/notes.md`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -780,3 +936,5 @@ from step 2 until step 10.
 | `make dlq` says the DLQ is empty | The retries take up to a minute; try again. Messages read in the last 30 s are hidden briefly |
 | `make shots` prints no rows | Firehose writes every 60 s: wait a minute. Check **S3 → archive bucket → raw/**. Errors from Firehose land in `errors/` and in the log group `/aws/kinesisfirehose/matchday-archive` |
 | Athena: `Query exhausted resources` or `bytes scanned limit` | The workgroup cancels queries over 100 MB. The archive is about 1 MB per replay, so check the query filters |
+| `make state` shows no xG line or `xG: 0.00 - 0.00` after a replay | The match was already stored before Phase 4, so every event counted as a duplicate: `make reset-state MATCH=3895232`, then replay again. Also check that CoreStack is updated (Phase 4 Part A, step 3) |
+| `make shots-data` or `make train-xg`: `No module named 'sklearn'` (or numpy) | `python -m pip install -r requirements-model.txt` in the active venv |
