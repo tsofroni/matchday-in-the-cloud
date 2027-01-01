@@ -16,13 +16,15 @@ require-profile = $(if $(AWS_PROFILE),,$(error AWS_PROFILE is not set. In PowerS
 show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts get-caller-identity --query Account --output text
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
-	convert replay-local upload tail state reset-state poison dlq shots diagrams
+	convert replay-local upload tail state reset-state poison dlq shots diagrams \
+	shots-data train-xg notebook
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
 	@echo Local, no AWS: convert MATCH=3895232, replay-local MATCH=3895232 SPEED=60, MATCH=synthetic
 	@echo Cloud, AWS_PROFILE: upload MATCH=3895232 - replay MATCH=3895232 SPEED=10 - tail MATCH=3895232
 	@echo Phase 3, AWS_PROFILE: state MATCH=3895232 - reset-state - poison - dlq - shots
+	@echo Phase 4, local, needs requirements-model.txt: shots-data - train-xg - notebook
 	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
@@ -133,3 +135,16 @@ shots:
 # Architecture diagrams (docs/architecture.md). Needs: pip install -r requirements-docs.txt and Graphviz.
 diagrams:
 	cd docs/diagrams && $(PYTHON) real_architecture.py && $(PYTHON) matchday_architecture.py
+
+# xG model (Phase 4, ADR 0005). Local only, needs: pip install -r requirements-model.txt.
+# shots-data streams about 8 GB of StatsBomb event files once and keeps only the shots (data/shots/).
+shots-data:
+	$(PYTHON) -m model.download_shots
+
+# Writes services/common/xg_model.json, model/results/ and tests/fixtures/xg_known_shots.json.
+train-xg:
+	$(PYTHON) -m model.train_xg
+
+# Re-runs the notebook in place, so its committed outputs match the current model.
+notebook:
+	$(PYTHON) -m jupyter nbconvert --to notebook --execute --inplace model/train_xg.ipynb

@@ -1,0 +1,139 @@
+{
+  "split": {
+    "trainMatches": 2094,
+    "testMatches": 557,
+    "trainShots": 52435,
+    "testShots": 14143,
+    "seed": 2024,
+    "heldOut": "1. Bundesliga 2023/2024 (all matches) + 20% of the rest"
+  },
+  "baseRate": 0.10931629636693048,
+  "penaltyXg": 0.7682333873581848,
+  "test": {
+    "shots": 14143,
+    "goals": 1512,
+    "mine": {
+      "brier": 0.08018525048999504,
+      "logLoss": 0.28026421052108363,
+      "xg": 1530.7008
+    },
+    "statsbomb": {
+      "brier": 0.07504005723258832,
+      "logLoss": 0.2631008540273181,
+      "xg": 1428.8247942698
+    },
+    "constant": {
+      "brier": 0.09548448804602318,
+      "logLoss": 0.34003153204127534
+    }
+  },
+  "testNonPenalty": {
+    "shots": 14004,
+    "goals": 1409,
+    "mine": {
+      "brier": 0.07906890569265924,
+      "logLoss": 0.2773484293825113,
+      "xg": 1423.921
+    },
+    "statsbomb": {
+      "brier": 0.0738620598893528,
+      "logLoss": 0.25998422406475075,
+      "xg": 1319.9182942698
+    },
+    "constant": {
+      "brier": 0.0905666391151065,
+      "logLoss": 0.3268285401286269
+    }
+  },
+  "leverkusen2023_24": {
+    "shots": 916,
+    "goals": 110,
+    "mine": {
+      "brier": 0.08746541462882096,
+      "logLoss": 0.3072242348365132,
+      "xg": 105.9796
+    },
+    "statsbomb": {
+      "brier": 0.08224642840840543,
+      "logLoss": 0.28873648890193143,
+      "xg": 100.5025969706
+    },
+    "constant": {
+      "brier": 0.105782383218277,
+      "logLoss": 0.3676783810166107
+    }
+  },
+  "demoMatch": {
+    "Bayer Leverkusen": {
+      "goals": 3,
+      "mine": 1.01,
+      "statsbomb": 1.03
+    },
+    "Bayern Munich": {
+      "goals": 0,
+      "mine": 0.87,
+      "statsbomb": 0.62
+    }
+  },
+  "largestDisagreements": [
+    {
+      "matchId": "3895340",
+      "match": "Bochum - Bayer Leverkusen",
+      "matchClock": "92:07",
+      "player": "Alejandro Grimaldo García",
+      "outcome": "Goal",
+      "bodyPart": "Right Foot",
+      "mine": 0.319,
+      "statsbomb": 0.862
+    },
+    {
+      "matchId": "3895244",
+      "match": "FC Heidenheim - Bayer Leverkusen",
+      "matchClock": "80:46",
+      "player": "Amine Adli",
+      "outcome": "Goal",
+      "bodyPart": "Left Foot",
+      "mine": 0.207,
+      "statsbomb": 0.621
+    },
+    {
+      "matchId": "3895348",
+      "match": "Bayer Leverkusen - Augsburg",
+      "matchClock": "11:13",
+      "player": "Victor Okoh Boniface",
+      "outcome": "Goal",
+      "bodyPart": "Right Foot",
+      "mine": 0.336,
+      "statsbomb": 0.747
+    },
+    {
+      "matchId": "3895202",
+      "match": "RB Leipzig - Bayer Leverkusen",
+      "matchClock": "90:40",
+      "player": "Piero Martín Hincapié Reyna",
+      "outcome": "Goal",
+      "bodyPart": "Left Foot",
+      "mine": 0.552,
+      "statsbomb": 0.181
+    },
+    {
+      "matchId": "3895134",
+      "match": "Hoffenheim - Bayer Leverkusen",
+      "matchClock": "57:44",
+      "player": "Wout Weghorst",
+      "outcome": "Goal",
+      "bodyPart": "Right Foot",
+      "mine": 0.427,
+      "statsbomb": 0.793
+    }
+  ],
+  "coefficients": {
+    "distance": -0.9881436137356542,
+    "angle": 0.4033403640221428,
+    "header": -0.533107453231689,
+    "other_body_part": -0.05118621377450087,
+    "free_kick": 0.18764147356329033,
+    "first_time": -0.0990001488931147,
+    "under_pressure": -0.11116656449907085
+  }
+}

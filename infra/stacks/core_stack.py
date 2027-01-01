@@ -473,7 +473,8 @@ class CoreStack(Stack):
         detail = events.EventField.from_path
         message = events.RuleTargetInput.from_text(
             f"Goal! {detail('$.detail.team')} scores at {detail('$.detail.matchClock')}"
-            f" ({detail('$.detail.player')}). {detail('$.detail.homeTeam')}"
+            f" ({detail('$.detail.player')}, {detail('$.detail.xgText')})."
+            f" {detail('$.detail.homeTeam')}"
             f" {detail('$.detail.score.home')}-{detail('$.detail.score.away')}"
             f" {detail('$.detail.awayTeam')}."
         )

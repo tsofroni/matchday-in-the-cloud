@@ -6,8 +6,9 @@ import pytest
 
 from services.common.envelope import Envelope
 from services.common.key_events import is_key_event
+from services.common.xg import load_default_model
 from services.processor.enrich import UnknownTeamError, enrich, lag_ms
-from services.processor.state import counter_names, status_after
+from services.processor.state import counter_increments, counter_names, status_after
 
 HEADER = {"matchId": "m1", "homeTeam": "Home FC", "awayTeam": "Away United"}
 NOW = datetime(2026, 12, 31, 12, 0, 1, 250000, tzinfo=UTC)
@@ -91,6 +92,33 @@ def test_counters_per_event():
     assert counter_names(red) == ["keyEvents", "homeRedCards"]
     own = enrich(envelope("Own Goal For", team="Away United"), HEADER, NOW)
     assert counter_names(own) == ["keyEvents", "awayGoals"]
+
+
+def test_shots_get_xg_and_add_it_to_the_side_total():
+    model = load_default_model()
+    shot = envelope(
+        "Shot",
+        location=[110.0, 40.0],
+        details={"outcome": "Saved", "shotType": "Open Play", "bodyPart": "Right Foot"},
+    )
+    enriched = enrich(shot, HEADER, NOW, model)
+    assert 0 < enriched["xg"] < 1
+    assert counter_increments(enriched)["homeXg"] == enriched["xg"]
+    assert counter_increments(enriched)["homeShots"] == 1
+
+
+def test_no_xg_without_a_model_or_in_the_shootout():
+    model = load_default_model()
+    shot = envelope("Shot", location=[108.0, 40.0], details={"shotType": "Penalty"})
+    assert "xg" not in enrich(shot, HEADER, NOW)
+    kick = enrich(
+        envelope("Shot", period=5, location=[108.0, 40.0], details={"shotType": "Penalty"}),
+        HEADER,
+        NOW,
+        model,
+    )
+    assert kick["xg"] is None
+    assert "homeXg" not in counter_increments(kick)
 
 
 def test_status_after_period_markers():

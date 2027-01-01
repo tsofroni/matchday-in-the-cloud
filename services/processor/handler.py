@@ -8,7 +8,7 @@ The event source mapping (MatchdayStack) delivers up to 100 records, or whatever
    Lambda then retries from that record, at most 3 times, splitting the batch in half each time,
    and finally sends a pointer to it (shard and sequence numbers) to the SQS on-failure
    destination. The stream keeps moving.
-2. Enrich it (side, opponent, goal, on target, lag) with the match header read from S3.
+2. Enrich it (side, opponent, goal, on target, xG, lag) with the match header read from S3.
 3. Key events (shots, goals, cards, ...) go to DynamoDB in one idempotent transaction, see
    state.py. A goal that was stored, or stored earlier but never announced, becomes a MatchGoal
    event on the default EventBridge bus.
@@ -41,6 +41,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 
 from services.common.envelope import Envelope
 from services.common.key_events import is_key_event
+from services.common.xg import XgModel, load_default_model
 from services.processor.enrich import enrich, iso, utc_now
 from services.processor.state import MatchStateStore
 
@@ -75,12 +76,14 @@ class Processor:
         events,
         bucket: str,
         now: Callable[[], datetime] = utc_now,
+        xg_model: XgModel | None = None,
     ):
         self.store = store
         self.s3 = s3
         self.events = events
         self.bucket = bucket
         self.now = now
+        self.xg_model = xg_model or load_default_model()
         self._headers: dict[str, dict[str, Any]] = {}
         self.stats = BatchStats()
 
@@ -93,7 +96,7 @@ class Processor:
 
     def handle_envelope(self, envelope: Envelope) -> None:
         header = self.header(envelope.match_id)
-        enriched = enrich(envelope, header, self.now())
+        enriched = enrich(envelope, header, self.now(), self.xg_model)
         stats = self.stats
         stats.processed += 1
         if enriched["lagMs"] is not None:
@@ -128,6 +131,8 @@ class Processor:
             "homeTeam": header["homeTeam"],
             "awayTeam": header["awayTeam"],
             "score": score,
+            "xg": enriched.get("xg"),  # None for an own goal
+            "xgText": "own goal" if enriched.get("xg") is None else f"xG {enriched['xg']:.2f}",
             "emittedAt": enriched["emittedAt"],
             "processedAt": enriched["processedAt"],
             "publishedAt": iso(self.now()),

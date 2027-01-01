@@ -43,7 +43,7 @@ Two CDK stacks keep idle cost near zero:
 | 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
 | 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
 | 3 | Processing and match state | ✅ done (two replays, one fingerprint; poisoned record in the DLQ; Athena 14-9 shots; goal to EventBridge in 1.1 s; [ADR 0004](docs/adr/0004-processing-and-match-state.md)) |
-| 4 | The xG model | |
+| 4 | The xG model | 🔨 built (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; [ADR 0005](docs/adr/0005-xg-model.md)); cloud check pending |
 | 5 | The live fan page | |
 | 6 | Limits, costs and lessons | |
 
@@ -92,6 +92,28 @@ make replay MATCH=3895232 SPEED=60                     # same match again: the f
 make poison MATCH=3895232 ; make dlq                   # one unreadable record ends in the DLQ
 make shots                                             # Athena: shots per team from the Firehose archive
 ```
+
+### My own xG model (Phase 4)
+
+A logistic regression on seven features (distance, angle, header, other body part, free kick, first
+time, under pressure), trained on every men's match in the StatsBomb open data. It ships as plain
+coefficients in [`services/common/xg_model.json`](services/common/xg_model.json), and the processor
+scores each shot in pure Python, with no ML endpoint.
+
+| Model, 14,143 test shots from unseen matches | Brier | Log loss |
+|---|---|---|
+| Mine | 0.0802 | 0.2803 |
+| StatsBomb xG (also sees goalkeeper and defenders) | 0.0750 | 0.2631 |
+| Constant rate | 0.0955 | 0.3400 |
+
+![Calibration of my xG vs StatsBomb xG](model/results/calibration.png)
+
+```powershell
+python -m pip install -r requirements-model.txt   # local only, never in Lambda
+make shots-data ; make train-xg                  # optional: about 8 GB streamed, about 45 MB kept
+```
+
+Walkthrough: [model/train_xg.ipynb](model/train_xg.ipynb). Design: [ADR 0005](docs/adr/0005-xg-model.md).
 
 > **Cost warning:** MatchdayStack holds a Kinesis shard billed per hour ($0.018, even when idle).
 > Run `make matchday-down BUDGET_EMAIL=...` at the end of every session. The watchdog emails

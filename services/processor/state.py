@@ -1,9 +1,9 @@
 """Match state in one DynamoDB table, written so that a replayed event changes nothing.
 
 Items per match (pk = MATCH#<matchId>):
-- sk = STATE: the score sheet. Counters per side (goals, shots, shots on target, cards), status,
+- sk = STATE: the score sheet. Counters per side (goals, shots, shots on target, cards, xG), status,
   period, match clock and the seq of the last event the clock was moved to.
-- sk = EVENT#<seq:06d>#<eventId>: one item per key event (about 150 per match). Sorted by seq, so
+- sk = EVENT#<seq:06d>#<eventId>: one item per key event (47 in the demo match). Sorted by seq, so
   "the last 20 events" is a descending query, and the item doubles as the idempotency marker.
 
 Exactly-once state: a key event is applied in one TransactWriteItems with two actions, a Put of
@@ -65,20 +65,27 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def counter_names(enriched: dict[str, Any]) -> list[str]:
-    """State counters this key event increments, e.g. ["homeShots", "homeShotsOnTarget"]."""
+def counter_increments(enriched: dict[str, Any]) -> dict[str, int | float]:
+    """State counters this key event adds to, e.g. {"homeShots": 1, "homeXg": 0.1591}."""
     side = enriched["side"]
-    names = ["keyEvents"]
+    increments: dict[str, int | float] = {"keyEvents": 1}
     if enriched["type"] == "Shot" and enriched["period"] < 5:
-        names.append(f"{side}Shots")
+        increments[f"{side}Shots"] = 1
         if enriched.get("onTarget"):
-            names.append(f"{side}ShotsOnTarget")
+            increments[f"{side}ShotsOnTarget"] = 1
+        if enriched.get("xg") is not None:
+            increments[f"{side}Xg"] = enriched["xg"]
     if enriched["isGoal"]:
-        names.append(f"{enriched['scoringSide']}Goals")
+        increments[f"{enriched['scoringSide']}Goals"] = 1
     card = enriched["details"].get("card")
     if card:
-        names.append(f"{side}{'Red' if card in RED_CARDS else 'Yellow'}Cards")
-    return names
+        increments[f"{side}{'Red' if card in RED_CARDS else 'Yellow'}Cards"] = 1
+    return increments
+
+
+def counter_names(enriched: dict[str, Any]) -> list[str]:
+    """Names of the counters this key event adds to, e.g. ["keyEvents", "homeShots"]."""
+    return list(counter_increments(enriched))
 
 
 def status_after(enriched: dict[str, Any]) -> str | None:
@@ -102,8 +109,10 @@ class MatchStateStore:
             ":matchId": enriched["matchId"],
             ":homeTeam": header["homeTeam"],
             ":awayTeam": header["awayTeam"],
-            ":one": 1,
         }
+        increments = counter_increments(enriched)
+        for index, amount in enumerate(increments.values()):
+            values[f":add{index}"] = amount
         status = status_after(enriched)
         if status:
             sets.append("#status = :status")
@@ -112,7 +121,7 @@ class MatchStateStore:
             "SET "
             + ", ".join(sets)
             + " ADD "
-            + ", ".join(f"{name} :one" for name in counter_names(enriched))
+            + ", ".join(f"{name} :add{index}" for index, name in enumerate(increments))
         )
         update: dict[str, Any] = {
             "TableName": self.table,

@@ -274,6 +274,11 @@ log group and an email.)
 - Processor adds xg to every shot event and keeps running xG totals per team.
 - Feature engineering choices in `docs/adr/0005-xg-model.md` (0004 is Phase 3).
 
+(Built with two changes, see ADR 0005: the training is a script, `model/train_xg.py`, with a thin
+notebook on top, and the model file is `services/common/xg_model.json`, because the Lambda package
+contains only `services/`. Training uses every men's match in the open data; penalties get a fixed
+value.)
+
 **Phase 5.**
 - AppSync Events API in CoreStack with namespace `matches`; the processor publishes each enriched event to
   /matches/{matchId}.

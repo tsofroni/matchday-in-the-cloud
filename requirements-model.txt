@@ -1,0 +1,6 @@
+# Offline xG training only (make train-xg, model/train_xg.ipynb). Never installed in Lambda or CI:
+# the processor scores shots in pure Python from services/common/xg_model.json.
+numpy==2.6.0
+scikit-learn==1.10.0
+matplotlib==3.11.2
+jupyter==1.1.1

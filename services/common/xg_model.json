@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "features": [
+    "distance",
+    "angle",
+    "header",
+    "other_body_part",
+    "free_kick",
+    "first_time",
+    "under_pressure"
+  ],
+  "intercept": -2.5910991129908947,
+  "coefficients": {
+    "distance": -0.9881436137356542,
+    "angle": 0.4033403640221428,
+    "header": -0.533107453231689,
+    "other_body_part": -0.05118621377450087,
+    "free_kick": 0.18764147356329033,
+    "first_time": -0.0990001488931147,
+    "under_pressure": -0.11116656449907085
+  },
+  "means": {
+    "distance": 19.54654254801425,
+    "angle": 0.43218461652507834,
+    "header": 0.1555830020456212,
+    "other_body_part": 0.0030105368790767687,
+    "free_kick": 0.05393878575012544,
+    "first_time": 0.31108881083793277,
+    "under_pressure": 0.2335867845150334
+  },
+  "stds": {
+    "distance": 8.756499218961759,
+    "angle": 0.2700923969848988,
+    "header": 0.3624595584616408,
+    "other_body_part": 0.05478570567927399,
+    "free_kick": 0.22589686394888758,
+    "first_time": 0.4629390484820643,
+    "under_pressure": 0.4231122766061898
+  },
+  "penaltyXg": 0.7682333873581848,
+  "note": "Logistic regression on standardised features: (value - mean) / std.",
+  "trainedOn": {
+    "source": "StatsBomb open data (https://github.com/statsbomb/open-data), men's competitions",
+    "matches": 2094,
+    "shots": 52435,
+    "trainedAt": "2027-01-01"
+  }
+}

@@ -14,7 +14,7 @@ Late joiners read current state from a catch-up Lambda function URL.
 - infra/            AWS CDK v2 app in Python. Two stacks: CoreStack (always on: budget, watchdog, match bucket, publisher, match clock, processor, match state table, DLQ, goal rule, archive, Glue/Athena) and MatchdayStack (the Kinesis stream plus its event source mapping and Firehose, deployed per session); shared fixed names in infra/stacks/names.py
 - services/         Python 3.13 Lambda handlers, one folder per function, shared code in services/common/
 - generator/        Python package: StatsBomb converter, local replay CLI, synthetic match mode
-- model/            xG notebook, training script, exported xg_model.json
+- model/            xG download and training scripts, notebook, results/ (metrics, plots); the exported model is services/common/xg_model.json
 - web/              static fan page, vanilla HTML/CSS/JS, no build step
 - tests/            pytest unit tests; tests/fixtures/ holds one small recorded match
 - docs/             architecture notes, decisions (docs/adr/), post drafts per phase
@@ -36,6 +36,7 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - make state MATCH=<id>    match state from DynamoDB with a fingerprint (reset-state deletes it)
 - make poison MATCH=<id>   put one unreadable record on the stream; make dlq shows the DLQ pointer and the record
 - make shots               Athena named query: shots per team from the Firehose archive
+- make shots-data / make train-xg / make notebook   xG training, local only (requirements-model.txt); train-xg rewrites services/common/xg_model.json and tests/fixtures/xg_known_shots.json
 - make diagrams           render docs/diagrams/*.png (requirements-docs.txt + Graphviz); keep docs/architecture.md in sync when the architecture changes
 - python -m generator replay --match <id> --speed 60   local replay, no AWS (make replay-local MATCH=<id> SPEED=60)
 - python -m generator replay --synthetic --seed 7 --speed 0 --only Shot   synthetic match, no waiting

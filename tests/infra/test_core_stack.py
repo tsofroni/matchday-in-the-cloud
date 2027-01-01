@@ -295,6 +295,8 @@ def test_function_package_contains_only_services(package):
     asset_dir = Path(assembly.directory) / function["Metadata"]["aws:asset:path"]
     top_level = {path.name for path in asset_dir.iterdir()}
     assert top_level == {"services"}
+    # The processor scores shots with the exported coefficients (Phase 4, ADR 0005).
+    assert (asset_dir / "services" / "common" / "xg_model.json").is_file()
 
 
 # --- Phase 3: processor, match state, goals, archive (all free while idle) ---
@@ -391,6 +393,7 @@ def test_goal_rule_sends_match_goals_to_logs_and_email(template):
     assert len(targets) == 2
     assert ":log-group:" in json.dumps(targets[0]["Arn"])
     assert "Goal!" in targets[1]["InputTransformer"]["InputTemplate"]
+    assert "xgText" in json.dumps(targets[1]["InputTransformer"])
     template.has_resource_properties(
         "AWS::SNS::Subscription",
         {"Protocol": "email", "TopicArn": {"Ref": Match.string_like_regexp("GoalsTopic")}},
