@@ -33,6 +33,7 @@ from aws_lambda_powertools.utilities.batch import (
     EventType,
     process_partial_response,
 )
+from aws_lambda_powertools.utilities.batch.exceptions import BatchProcessingError
 from aws_lambda_powertools.utilities.data_classes.kinesis_stream_event import (
     KinesisStreamRecord,
 )
@@ -183,7 +184,16 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
     global _processor
     if _processor is None:
         _processor = build_processor()
-    response = _processor.process(event, context)
+    try:
+        response = _processor.process(event, context)
+    except BatchProcessingError:
+        # Every record failed, so the invocation fails and Lambda retries the batch. This is the
+        # normal path for a poisoned record once bisecting has isolated it, so count it here:
+        # the metrics below are never reached, and log_metrics still flushes on the way out.
+        failed = len(event.get("Records", []))
+        metrics.add_metric(name="RecordsFailed", unit=MetricUnit.Count, value=failed)
+        logger.warning("Every record in the batch failed", extra={"failed": failed})
+        raise
     stats = _processor.stats
     failures = len(response.get("batchItemFailures", []))
     metrics.add_metric(name="EventsProcessed", unit=MetricUnit.Count, value=stats.processed)
