@@ -43,7 +43,7 @@ Two CDK stacks keep idle cost near zero:
 | 1 | Generator and event format | ✅ done (local replay, converter, synthetic mode) |
 | 2 | Ingestion and the match clock | ✅ done (4,159 events into Kinesis at 10x in 10.9 min, in order; [ADR 0003](docs/adr/0003-match-clock-and-stream.md)) |
 | 3 | Processing and match state | ✅ done (two replays, one fingerprint; poisoned record in the DLQ; Athena 14-9 shots; goal to EventBridge in 1.1 s; [ADR 0004](docs/adr/0004-processing-and-match-state.md)) |
-| 4 | The xG model | 🔨 built (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; [ADR 0005](docs/adr/0005-xg-model.md)); cloud check pending |
+| 4 | The xG model | ✅ done (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; live state shows xG 1.01 - 0.87 next to 3-0; [ADR 0005](docs/adr/0005-xg-model.md)) |
 | 5 | The live fan page | |
 | 6 | Limits, costs and lessons | |
 

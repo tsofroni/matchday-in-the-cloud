@@ -38,10 +38,11 @@ compares, and why the real one needs tracking data."
 - [x] Plot: mine vs StatsBomb per shot (`model/results/xg_vs_statsbomb.png`)
 - [x] Measured: match xG for 3895232, mine vs StatsBomb
 - [x] Measured: largest disagreements in the held-out season
-- [ ] Screenshot: `make state` with the xG line after a cloud replay
-- [ ] Screenshot: a goal email with xG (hide the address)
-- [ ] Screenshot: the STATE item in DynamoDB with `homeXg` / `awayXg`, and one shot item with `xg`
-- [ ] Optional: the notebook in the browser (`python -m jupyter notebook model/train_xg.ipynb`)
+- [x] Screenshot: `make state` with the xG line after a cloud replay: `make_state_xG.png`
+- [x] Screenshot: the goal emails with xG (address hidden): `goal_emails_xG.png`
+- [x] Screenshot: the STATE item in DynamoDB with `awayXg`: `dynamodb_state_item_xG.png`; one shot item
+  with `xg`: `dynamodb_shot_item_xG.png`
+- [ ] Optional, skipped: the notebook in the browser (the committed notebook shows the same tables)
 
 ## Results
 
@@ -58,4 +59,15 @@ Training run on 2027-01-01, seed 2024. Data: StatsBomb open data, 2,651 men's ma
 | Strongest coefficients (standardised) | distance -0.99, header -0.53, angle +0.40 |
 | 3895232 Leverkusen 3-0 Bayern | mine 1.01 - 0.87, StatsBomb 1.03 - 0.62 |
 | Known shots (mine / StatsBomb) | Stanišić 17:35 goal 0.159 / 0.325; Frimpong 94:38 goal 0.003 / 0.009; header (Openda) 0.193 / 0.091; longest shot (Boniface, 62 yards) 0.0004 / 0.005; penalty (Salah, 2019 UCL final) 0.768 / 0.784 |
-| Live `make state` after the cloud replay | (fill in after Part B) |
+| Live `make state` after the cloud replay (10x, 2027-01-01) | Bayer Leverkusen 3-0 Bayern Munich, xG 1.01 - 0.87; shots 14 (9) - 9 (1); identical to the offline prediction |
+| STATE item | `awayXg` 0.8747 (the sum of Bayern's 9 shots, stored as a DynamoDB number) |
+| Shot item example | Amine Adli, 10:16, saved: `xg` 0.0549 (StatsBomb 0.068) |
+| Goal emails | Stanišić 17:35 xG 0.16; Grimaldo 49:03 xG 0.11 (StatsBomb 0.16); Frimpong 94:38 xG 0.00 |
+| Fingerprint | `462432b01bb8`. It differs from Phase 3's `cb6e889c67be` on purpose, because every shot item and the STATE item now carry xG |
+
+Observations:
+
+- The cloud matched the notebook to two decimals: the Lambda computes exactly what training
+  predicted, because both run the same `services/common/xg.py`.
+- Three goals worth 0.27 xG in total, from a team that created 1.01. The post's hook is in one line of
+  `make state`.
