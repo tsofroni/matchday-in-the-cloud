@@ -241,6 +241,17 @@ Every resource carries the tag `project=matchday`, but Cost Explorer only groups
 The tag appears up to 24 hours after the first deploy; come back later if it is not listed yet.
 Phase 6 uses this tag to report what one replayed match costs.
 
+**Seeing the costs at all.** Two things hide them:
+
+- **Credits.** If the account has AWS credits, Cost Explorer shows net cost, and every day reads $0.00.
+  To see what you used, open **Cost Explorer → Report parameters → Charge type**, choose **Exclude**,
+  and select **Credit**. Cost data also lags by up to 24 hours.
+- **IAM user access.** If your IAM user gets "lacks permissions" on the billing pages even though it
+  has AdministratorAccess, billing access for IAM users is switched off; it is off by default. Sign in
+  **once as root**, open **account menu → Account → IAM user and role access to Billing information →
+  Edit**, tick **Activate IAM Access** and save. From then on use your IAM user, and keep the root
+  user for the few tasks that need it.
+
 ---
 
 ## Step 10 — Publish the repository and check CI
@@ -507,7 +518,7 @@ and a billed part for another day.
 | Resource | Stack | Billed when | Cost for this project |
 |---|---|---|---|
 | Lambda `matchday-processor` | CoreStack | only when invoked | ~200 batches per replay, inside the always-free tier: $0 |
-| DynamoDB table `matchday-match-state` (on-demand) | CoreStack | per read and write, plus storage | ~1,000 write units per replay ≈ $0.002; storage of ~150 small items per match: $0 |
+| DynamoDB table `matchday-match-state` (on-demand) | CoreStack | per read and write, plus storage | ~300 write units per replay: < $0.001; storage of ~50 small items per match: $0 |
 | SQS queue `matchday-processor-dlq` | CoreStack | per request | a handful per session, inside the free tier (1M a month): $0 |
 | EventBridge rule `matchday-goals`, MatchGoal events | CoreStack | $1 per million custom events | 3 goals per replay: $0 |
 | SNS topic `matchday-goals` (email) | CoreStack | per email after 1,000 a month | 3 emails per replay: $0 |
@@ -691,7 +702,9 @@ from step 2 until step 10.
    message holds only the pointer; the command reads the data back from the stream.
    ✅ Done-when check 2. 📸 Screenshot it, plus **SQS → `matchday-processor-dlq` → Send and receive
    messages → Poll for messages** with the message body.
-   Optional: **CloudWatch → Metrics → Matchday → `RecordsFailed`** shows the failures.
+   Optional: **CloudWatch → Metrics → Matchday → `service` → `RecordsFailed`**, statistic **Sum**,
+   shows the failures, and so does **AWS/Lambda → `Errors`** for `matchday-processor` (4: one attempt
+   and 3 retries). Use Sum, not Average or a `COUNT()` query, which counts data points.
 
 8. **Shots per team in Athena.** Firehose writes every 60 seconds, so wait a minute after the replay:
 

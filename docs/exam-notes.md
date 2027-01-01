@@ -125,6 +125,6 @@ never increased, and the retry sees the marker and skips the event, so the goal 
 transaction, both writes happen or neither does: if the condition `attribute_not_exists(pk)` fails
 (a duplicate), the counter update is cancelled too. That gives exactly-once state on top of
 at-least-once delivery. The price is twice the write units for those items. That is acceptable
-because only about 150 key events per match go through it; passes only move the clock, once per
+because only 47 key events per match go through it; passes only move the clock, once per
 batch.
 </details>

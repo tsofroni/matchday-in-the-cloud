@@ -263,3 +263,25 @@ def test_lambda_handler_builds_clients_from_the_environment(aws, monkeypatch, ev
     response = handler.lambda_handler(batch([envelope_bytes(goal)]), FakeContext())
     assert response == {"batchItemFailures": []}
     assert len(events.entries) == 1
+
+
+def emitted_metrics(output: str) -> dict:
+    """Metric values from the EMF lines Powertools printed to stdout."""
+    values = {}
+    for line in output.splitlines():
+        if '"_aws"' in line:
+            document = json.loads(line)
+            for spec in document["_aws"]["CloudWatchMetrics"][0]["Metrics"]:
+                values[spec["Name"]] = document[spec["Name"]]
+    return values
+
+
+def test_a_batch_in_which_every_record_failed_is_still_counted(aws, monkeypatch, capsys):
+    # Found in the cloud: the isolated poisoned record failed 4 invocations, RecordsFailed said 0.
+    monkeypatch.setenv("TABLE_NAME", TABLE)
+    monkeypatch.setenv("MATCH_BUCKET", BUCKET)
+    monkeypatch.setattr(handler, "_processor", None)
+    poison = b'{"matchId": "3895232", "hello": "I am not an event envelope"}'
+    with pytest.raises(BatchProcessingError):
+        handler.lambda_handler(batch([poison]), FakeContext())
+    assert emitted_metrics(capsys.readouterr().out)["RecordsFailed"] == [1.0]
