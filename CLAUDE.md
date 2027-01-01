@@ -68,4 +68,4 @@ Activate the venv first (.venv\Scripts\Activate.ps1 on Windows). CDK targets nee
 - At the end of each session, add two exam-style questions about the decisions made to docs/exam-notes.md, and save screenshots and numbers for later posts to docs/posts/.
 
 ## Current phase
-Phase 5 – the live fan page. Phase 0 done on 2026-12-17, Phase 1 on 2026-12-30, Phase 2 on 2026-12-31, Phase 3 and Phase 4 on 2027-01-01. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)
+Phase 6 – limits, costs and lessons. Phase 0 done on 2026-12-17, Phase 1 on 2026-12-30, Phase 2 on 2026-12-31, Phase 3, Phase 4 and Phase 5 on 2027-01-01. (Update this line as you progress; see docs/plan.md for phase goals and "done when" checks)

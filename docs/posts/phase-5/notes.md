@@ -1,7 +1,9 @@
 # Phase 5 post notes: "From pitch to phone"
 
-Raw material for the post. Nothing is published while building. Working title: "From pitch to phone in
-under a second". Keep or change "under a second" once the numbers are in (see Results).
+Raw material for the post. Nothing is published while building. The working title was "From pitch to
+phone in under a second". The measured p50 is 1.2 s and p95 is 2.1 s, so the title becomes **"From pitch
+to phone in about two seconds, and where the time goes"**. Publishing adds almost nothing; the time is
+spent before the processor even runs (see Observations).
 
 ## Story beats
 
@@ -32,26 +34,31 @@ under a second". Keep or change "under a second" once the numbers are in (see Re
 
 ## Checklist
 
-- [ ] Screen recording: two browsers side by side during the replay, both updating at the same moment
-- [ ] Screenshot: a third browser opened at minute 60 or later shows the correct score and xG at once
-- [ ] Screenshot: the page at full time (3:0, xG 1.01 – 0.87, the race chart)
-- [ ] Measured: `make latency` right after the replay (p50 / p95 / p99 of both metrics)
-- [ ] Screenshot: CloudWatch → Metrics → Matchday → service → `EmitToPublishMs`, p95
-- [ ] Measured: the page's "pitch → this screen" median over the replay
-- [ ] Measured: `PublishFailed` sum over the replay (expected 0)
-- [ ] Screenshot: CloudFront → the distribution → Security: the Free plan and the rate-limit rule
+- [x] Screen recording: two browsers side by side during the replay, plus a third browser joining late
+  (`two_browsers_parallel.mp4`, local only: 304 MB is over GitHub's 100 MB file limit, so it is
+  git-ignored and goes into the post directly)
+- [x] Late join: shown live in the recording; the third browser showed the current score and xG at once
+- [x] Screenshot: both browsers at full time, same state (`fanpage_two_browsers_full_time.png`)
+- [x] Measured: `make latency MINUTES=30` right after the replay (`latency.png`)
+- [ ] Optional: CloudWatch → Metrics → Matchday → service → `EmitToPublishMs`, p95 (same numbers as
+  `latency.png`)
+- [x] Measured: the page's "pitch → this screen" median over the replay (in the full-time screenshot)
+- [x] Publish failures: 0 (101 `EmitToPublishMs` samples for 101 batches; it is only emitted when the
+  publish succeeds)
+- [ ] Optional: CloudFront → the distribution → Security: the Free plan and the rate-limit rule
 - [ ] Measured: cost of the session (Cost Explorer, the day after, Credit excluded)
 
 ## Results
 
 | Item | Value |
 |---|---|
-| Replay | pending (match 3895232, 10x) |
-| EmitToProcessMs p50 / p95 / p99 | pending |
-| EmitToPublishMs p50 / p95 / p99 | pending |
-| Page "pitch → this screen", median | pending |
-| Live messages published / failed | pending |
-| Join at minute 60: score and xG shown | pending |
+| Replay | match 3895232, 10x, 2027-01-01, two browsers plus one late joiner |
+| EmitToProcessMs p50 / p95 / p99 / max | 1,229 / 2,086 / 2,253 / 4,318 ms (101 batches) |
+| EmitToPublishMs p50 / p95 / p99 / max | 1,229 / 2,147 / 2,253 / 4,378 ms (101 batches) |
+| Page "pitch → this screen", median | 2.34 s over 33 updates (last one 2.56 s; browser clock, approximate) |
+| Live messages published / failed | 101 / 0 |
+| Late join: score and xG shown | yes, at once (recording) |
+| Final state on both browsers | 3:0, xG 1.01 – 0.87, shots 14 (9) – 9 (1), cards 3 – 2 |
 | Session cost | pending |
 
 ## Observations
@@ -67,3 +74,15 @@ under a second". Keep or change "under a second" once the numbers are in (see Re
 - Frimpong's 94' goal has an xG of 0.003 (StatsBomb's own value: 0.009). He shot from about 31 m out
   at a wide angle into an empty net: Neuer was near the halfway line (StatsBomb freeze frame). The model
   only sees distance and angle, not where the keeper is. A good example of what xG can't know.
+- **Where the two seconds go.** Publishing is cheap: `EmitToPublishMs` is within about 60 ms of
+  `EmitToProcessMs` at p95, one signed POST to AppSync. The time is spent before the processor runs.
+  The Kinesis event source mapping waits up to 1 s (`maximum_batching_window_in_seconds`) to fill a
+  batch, and the metric measures from the *earliest* event in the batch, so the first event of each
+  batch waits longest. Phase 3 already showed the same 1.2 s p50. The next hop, AppSync to the
+  browser, adds a few hundred ms more (page median 2.34 s, measured with the browser clock).
+- **The trade-off for the post.** A batching window of 0 would cut most of that second, at the price
+  of more, smaller Lambda invocations (more cost and more DynamoDB writes per event). For a fan page,
+  two seconds is fine; TV is usually further behind than that. Under a second is a tuning choice, not
+  a limit of the architecture. A candidate for Phase 6 (limits and costs).
+- Two browsers, same state: both showed identical numbers at full time, and the same "pitch → this
+  screen" value, since they got the same messages at the same moment.
