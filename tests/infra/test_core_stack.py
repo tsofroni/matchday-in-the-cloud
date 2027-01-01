@@ -280,7 +280,9 @@ def test_match_clock_loops_publish_wait_until_final_whistle(template):
     assert states["Full time"]["Type"] == "Succeed"
 
 
-@pytest.mark.parametrize("package", ["services.publisher", "services.processor"])
+@pytest.mark.parametrize(
+    "package", ["services.publisher", "services.processor", "services.catchup"]
+)
 def test_function_package_contains_only_services(package):
     context = {"budgetEmail": "test@example.com", "aws:cdk:enable-asset-metadata": True}
     app = build_app(cdk.App(context=context))
@@ -469,3 +471,98 @@ def test_shots_query_dedupes_by_event_id(template):
     query = next(iter(template.find_resources("AWS::Athena::NamedQuery").values()))
     assert "count(DISTINCT eventid)" in query["Properties"]["QueryString"]
     assert query["Properties"]["WorkGroup"] == "matchday"
+
+
+# --- Phase 5: AppSync Events and the catch-up Lambda (free while idle) ---
+
+
+def test_events_api_lets_browsers_subscribe_and_only_iam_publish(template):
+    template.has_resource_properties(
+        "AWS::AppSync::Api",
+        {
+            "Name": "matchday-events-api",
+            "EventConfig": Match.object_like(
+                {
+                    "DefaultPublishAuthModes": [{"AuthType": "AWS_IAM"}],
+                    "DefaultSubscribeAuthModes": [{"AuthType": "API_KEY"}],
+                }
+            ),
+        },
+    )
+    template.has_resource_properties(
+        "AWS::AppSync::ChannelNamespace",
+        {
+            "Name": "matches",
+            "PublishAuthModes": [{"AuthType": "AWS_IAM"}],
+            "SubscribeAuthModes": [{"AuthType": "API_KEY"}],
+        },
+    )
+
+
+def test_fan_page_api_key_expires_within_a_week(template):
+    import time
+
+    keys = list(template.find_resources("AWS::AppSync::ApiKey").values())
+    assert len(keys) == 1
+    expires = keys[0]["Properties"]["Expires"]
+    assert 0 < expires - time.time() <= 7 * 24 * 3600 + 60
+
+
+def test_processor_publishes_only_to_the_matches_namespace(template):
+    statement = _statement_with(template, "matchday-processor", "appsync:EventPublish")
+    assert "/channelNamespace/matches" in json.dumps(statement["Resource"])
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "FunctionName": "matchday-processor",
+            "Environment": {
+                "Variables": Match.object_like({"EVENTS_HTTP_DOMAIN": Match.any_value()})
+            },
+        },
+    )
+
+
+def test_catchup_lambda_settings(template):
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "FunctionName": "matchday-catchup",
+            "Handler": "services.catchup.handler.lambda_handler",
+            "Runtime": "python3.13",
+            "Architectures": ["arm64"],
+            "Timeout": 5,
+            "TracingConfig": {"Mode": "Active"},
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "TABLE_NAME": Match.any_value(),
+                        "EVENTS_REALTIME_DOMAIN": Match.any_value(),
+                        "EVENTS_API_KEY": Match.any_value(),
+                    }
+                )
+            },
+        },
+    )
+
+
+def test_catchup_only_reads_the_table(template):
+    actions = sorted(
+        action
+        for statement in _function_statements(template, "matchday-catchup")
+        for action in (
+            statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        )
+    )
+    assert [a for a in actions if not a.startswith("xray:")] == [
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+    ]
+
+
+def test_catchup_url_needs_a_signed_request_and_is_published_in_ssm(template):
+    template.has_resource_properties("AWS::Lambda::Url", {"AuthType": "AWS_IAM"})
+    template.has_resource_properties(
+        "AWS::SSM::Parameter", {"Name": "/matchday/catchup-url-domain"}
+    )
+    # No public invoke permission: only FanStack's distribution gets one.
+    template.resource_count_is("AWS::Lambda::Permission", 1)  # the watchdog schedule

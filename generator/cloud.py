@@ -415,3 +415,141 @@ def format_table(columns: list[str], rows: list[list[str]]) -> list[str]:
     out = [line, "  ".join("-" * w for w in widths)]
     out += ["  ".join(f"{v:<{w}}" for v, w in zip(r, widths, strict=True)) for r in rows]
     return [row.rstrip() for row in out]
+
+
+# --- Phase 5: the fan page (FanStack) and the latency numbers --------------------------------
+
+FAN_PARAMS = {
+    "bucket": "/matchday/fan-site-bucket-name",  # same as infra/stacks/names.py
+    "distribution": "/matchday/fan-distribution-id",
+    "domain": "/matchday/fan-domain",
+}
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+WEB_CACHE_CONTROL = "public, max-age=60"  # a page update shows within a minute, invalidated anyway
+
+
+def fan_settings(ssm) -> dict[str, str]:
+    """Site bucket, distribution ID and domain that FanStack wrote to SSM."""
+    settings = {}
+    for key, name in FAN_PARAMS.items():
+        try:
+            settings[key] = ssm.get_parameter(Name=name)["Parameter"]["Value"]
+        except Exception as err:  # ParameterNotFound, kept generic for the lazy import
+            raise CloudError(f"{name} not found: run make fan-up first ({err})") from err
+    return settings
+
+
+def site_files(web_dir) -> list[tuple[str, object, str]]:
+    """(key, path, content type) for every file of the fan page, in a stable order."""
+    from pathlib import Path
+
+    root = Path(web_dir)
+    files = []
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        content_type = CONTENT_TYPES.get(path.suffix.lower())
+        if content_type is None:
+            continue  # editor backups and the like are not served
+        files.append((path.relative_to(root).as_posix(), path, content_type))
+    return files
+
+
+def upload_site(s3, cloudfront, bucket: str, distribution_id: str, web_dir) -> tuple[list, list]:
+    """Upload web/, delete what is no longer there, invalidate the cache. (uploaded, deleted)."""
+    files = site_files(web_dir)
+    uploaded = []
+    for key, path, content_type in files:
+        s3.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=path.read_bytes(),
+            ContentType=content_type,
+            CacheControl=WEB_CACHE_CONTROL,
+        )
+        uploaded.append(key)
+    wanted = set(uploaded)
+    existing = [
+        item["Key"]
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+        for item in page.get("Contents", [])
+    ]
+    deleted = [key for key in existing if key not in wanted]
+    for key in deleted:
+        s3.delete_object(Bucket=bucket, Key=key)
+    cloudfront.create_invalidation(
+        DistributionId=distribution_id,
+        InvalidationBatch={
+            "Paths": {"Quantity": 1, "Items": ["/*"]},  # one path: the first 1,000 a month are free
+            "CallerReference": datetime.now(UTC).strftime("web-up-%Y%m%dT%H%M%S%f"),
+        },
+    )
+    return uploaded, deleted
+
+
+LATENCY_METRICS = ("EmitToProcessMs", "EmitToPublishMs")
+PERCENTILES = ("p50", "p95", "p99")
+
+
+def latency(cloudwatch, *, minutes: int = 120, now: datetime | None = None) -> dict[str, dict]:
+    """Percentiles of the processor's per-batch lag metrics over the last minutes.
+
+    One data point per metric: the whole window as a single period, so the percentiles are over
+    every batch in it. {"EmitToPublishMs": {"p50": .., "p95": .., "p99": .., "Maximum": ..,
+    "SampleCount": ..}} or {} for a metric without data in the window.
+    """
+    from datetime import timedelta
+
+    end = now or datetime.now(UTC)
+    start = end - timedelta(minutes=minutes)
+    results: dict[str, dict] = {}
+    for metric in LATENCY_METRICS:
+        response = cloudwatch.get_metric_statistics(
+            Namespace="Matchday",
+            MetricName=metric,
+            Dimensions=[{"Name": "service", "Value": "processor"}],
+            StartTime=start,
+            EndTime=end,
+            Period=minutes * 60,
+            Statistics=["SampleCount", "Maximum"],
+            ExtendedStatistics=list(PERCENTILES),
+            Unit="Milliseconds",
+        )
+        points = response.get("Datapoints", [])
+        if not points:
+            results[metric] = {}
+            continue
+        point = max(points, key=lambda p: p.get("SampleCount", 0))
+        values = {name: point.get("ExtendedStatistics", {}).get(name) for name in PERCENTILES}
+        values["Maximum"] = point.get("Maximum")
+        values["SampleCount"] = int(point.get("SampleCount", 0))
+        results[metric] = values
+    return results
+
+
+def format_latency(results: dict[str, dict], minutes: int) -> list[str]:
+    lines = [f"Processor lag per batch, last {minutes} min (CloudWatch, namespace Matchday):"]
+    lines.append(f"{'metric':<17}{'p50':>9}{'p95':>9}{'p99':>9}{'max':>9}{'batches':>9}")
+    for metric in LATENCY_METRICS:
+        values = results.get(metric) or {}
+        if not values:
+            lines.append(f"{metric:<17}  no data (replay in the window? metrics lag ~1 min)")
+            continue
+
+        cells = [_ms(values.get(name)) for name in (*PERCENTILES, "Maximum")]
+        lines.append(
+            f"{metric:<17}"
+            + "".join(f"{cell:>9}" for cell in cells)
+            + f"{values['SampleCount']:>9}"
+        )
+    return lines
+
+
+def _ms(value: float | None) -> str:
+    return f"{value:,.0f}" if value is not None else "-"

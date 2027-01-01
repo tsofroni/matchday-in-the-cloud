@@ -18,3 +18,13 @@ MATCH_STATE_TABLE_NAME = "matchday-match-state"
 ARCHIVE_BUCKET_PARAM = "/matchday/archive-bucket-name"
 ARCHIVE_RAW_PREFIX = "raw/"
 ARCHIVE_ERROR_PREFIX = "errors/"
+
+# Phase 5: the live fan page. AppSync Events and the catch-up Lambda live in CoreStack; FanStack
+# (site bucket and CloudFront distribution) finds the catch-up function URL through SSM.
+FAN_STACK_NAME = "FanStack"
+EVENTS_API_NAME = "matchday-events-api"
+CATCHUP_FUNCTION_NAME = "matchday-catchup"
+CATCHUP_URL_DOMAIN_PARAM = "/matchday/catchup-url-domain"
+FAN_SITE_BUCKET_PARAM = "/matchday/fan-site-bucket-name"
+FAN_DISTRIBUTION_ID_PARAM = "/matchday/fan-distribution-id"
+FAN_DOMAIN_PARAM = "/matchday/fan-domain"
