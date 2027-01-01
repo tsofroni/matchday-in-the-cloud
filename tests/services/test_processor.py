@@ -306,3 +306,89 @@ def test_a_batch_in_which_every_record_failed_is_still_counted(aws, monkeypatch,
     with pytest.raises(BatchProcessingError):
         handler.lambda_handler(batch([poison]), FakeContext())
     assert emitted_metrics(capsys.readouterr().out)["RecordsFailed"] == [1.0]
+
+
+class FakeLive:
+    """Stands in for LivePublisher: keeps the messages, can be told to fail."""
+
+    enabled = True
+
+    def __init__(self):
+        self.messages: list[tuple[str, dict]] = []
+        self.fail = False
+
+    def publish(self, channel, message):
+        if self.fail:
+            raise RuntimeError("AppSync unavailable")
+        self.messages.append((channel, json.loads(json.dumps(message))))
+        return True
+
+
+@pytest.fixture
+def live_processor(processor):
+    processor.live = FakeLive()
+    return processor
+
+
+def stamped(envelopes: list[Envelope], emitted: str = "2026-12-31T11:59:59.200Z") -> list[Envelope]:
+    return [e.with_emitted_at(emitted) for e in envelopes]
+
+
+def test_one_live_message_per_batch_with_state_and_the_batch_key_events(live_processor):
+    envelopes = fixture_envelopes()
+    batches = batches_of(envelopes)
+    for b in batches:
+        live_processor.process(b, FakeContext())
+    messages = live_processor.live.messages
+    assert len(messages) == len(batches)
+    assert {channel for channel, _ in messages} == {f"/matches/{MATCH_ID}"}
+    last = messages[-1][1]
+    assert last["type"] == "update"
+    assert last["state"]["home"]["goals"] == 3
+    assert last["state"]["status"] == "Full time"
+    assert last["state"]["keyEvents"] == len(envelopes)
+    sent = [event["eventId"] for _, message in messages for event in message["events"]]
+    assert sent == [e.event_id for e in envelopes]
+
+
+def test_a_replayed_batch_is_published_again_for_the_page_to_dedupe(live_processor):
+    first = batch([envelope_bytes(e) for e in fixture_envelopes()[:3]])
+    live_processor.process(first, FakeContext())
+    live_processor.process(first, FakeContext())
+    one, two = (message for _, message in live_processor.live.messages)
+    assert one["events"] == two["events"]
+    assert one["state"] == two["state"]
+
+
+def test_a_failed_live_message_does_not_fail_the_batch(live_processor):
+    live_processor.live.fail = True
+    response = live_processor.process(
+        batch([envelope_bytes(e) for e in fixture_envelopes()[:3]]), FakeContext()
+    )
+    assert response == {"batchItemFailures": []}
+    assert live_processor.stats.live_failed == 1
+    assert live_processor.store.read_state(MATCH_ID)["keyEvents"] == 3
+
+
+def test_publish_lag_is_measured_from_the_earliest_emit_in_the_batch(live_processor):
+    live_processor.process(
+        batch([envelope_bytes(e) for e in stamped(fixture_envelopes()[:3])]), FakeContext()
+    )
+    assert live_processor.stats.max_publish_lag_ms == 800.0  # 11:59:59.200 -> 12:00:00.000
+
+
+def test_live_metrics_are_emitted(aws, monkeypatch, capsys):
+    monkeypatch.setenv("TABLE_NAME", TABLE)
+    monkeypatch.setenv("MATCH_BUCKET", BUCKET)
+    monkeypatch.setattr(handler, "_processor", None)
+    built = handler.build_processor()
+    built.live = FakeLive()
+    built.now = lambda: NOW
+    monkeypatch.setattr(handler, "build_processor", lambda: built)
+    handler.lambda_handler(
+        batch([envelope_bytes(e) for e in stamped(fixture_envelopes()[:2])]), FakeContext()
+    )
+    values = emitted_metrics(capsys.readouterr().out)
+    assert values["LivePublished"] == [1.0]
+    assert values["PublishFailed"] == [0.0]
+    assert values["EmitToPublishMs"] == [800.0]
