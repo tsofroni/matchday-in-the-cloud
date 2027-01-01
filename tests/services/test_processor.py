@@ -14,7 +14,7 @@ from moto import mock_aws
 from services.common.envelope import Envelope
 from services.processor import handler
 from services.processor.handler import Processor
-from services.processor.state import MatchStateStore
+from services.processor.state import MatchStateStore, from_dynamo
 
 REGION = "eu-central-1"
 BUCKET = "match-bucket"
@@ -174,6 +174,27 @@ def test_replaying_the_same_match_twice_gives_the_same_final_state(processor, aw
         {"home": 2, "away": 0},
         {"home": 3, "away": 0},
     ]
+
+
+def test_every_shot_carries_xg_and_state_keeps_the_totals(processor, aws):
+    _, dynamodb = aws
+    run_match(processor, fixture_envelopes())
+    shots = [item for item in map(from_dynamo, all_items(dynamodb)) if item.get("type") == "Shot"]
+    assert shots and all(0 < shot["xg"] < 1 for shot in shots)
+    state = processor.store.read_state(MATCH_ID)
+    for side in ("home", "away"):
+        expected = sum(shot["xg"] for shot in shots if shot["side"] == side)
+        assert state[f"{side}Xg"] == pytest.approx(expected, abs=1e-9)
+    # Leverkusen won 3-0 on about 1 xG: both models agree it was a finishing masterclass.
+    assert 0.5 < state["homeXg"] < 2.0
+
+
+def test_goal_event_carries_the_xg_of_the_goal(processor, events):
+    run_match(processor, fixture_envelopes())
+    first = events.goals()[0]
+    assert first["matchClock"] == "17:35"
+    assert 0 < first["xg"] < 1
+    assert first["xgText"] == f"xG {first['xg']:.2f}"
 
 
 def test_goal_event_carries_who_when_and_the_score(processor, events):

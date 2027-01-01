@@ -5,6 +5,7 @@ envelope's camelCase fields plus:
 - side / opponent: "home" or "away" and the other team, from the match header,
 - isGoal / scoringSide: via services.common.score.goal_for (an own goal counts for the other side),
 - onTarget: for shots, whether the keeper had to deal with it,
+- xg: for shots, expected goals from services.common.xg (None in the penalty shoot-out),
 - processedAt / lagMs: when the processor saw the event, and how long after it was emitted.
 """
 
@@ -15,6 +16,7 @@ from typing import Any
 
 from services.common.envelope import Envelope
 from services.common.score import goal_for
+from services.common.xg import XgModel
 
 ON_TARGET_OUTCOMES = frozenset({"Goal", "Saved", "Saved to Post"})
 
@@ -47,7 +49,12 @@ def lag_ms(emitted_at: str | None, processed: datetime) -> float | None:
     return round((processed - emitted).total_seconds() * 1000, 1)
 
 
-def enrich(envelope: Envelope, header: dict[str, Any], processed: datetime) -> dict[str, Any]:
+def enrich(
+    envelope: Envelope,
+    header: dict[str, Any],
+    processed: datetime,
+    xg_model: XgModel | None = None,
+) -> dict[str, Any]:
     side = side_of(envelope.team, header)
     scorer = goal_for(envelope)
     enriched = envelope.to_dict()
@@ -63,4 +70,6 @@ def enrich(envelope: Envelope, header: dict[str, Any], processed: datetime) -> d
     )
     if envelope.type == "Shot":
         enriched["onTarget"] = envelope.details.get("outcome") in ON_TARGET_OUTCOMES
+        if xg_model is not None:
+            enriched["xg"] = xg_model.xg(enriched)
     return enriched

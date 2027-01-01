@@ -250,11 +250,15 @@ def format_state(items: list[dict], last: int = 5) -> list[str]:
     def count(side: str, name: str) -> int:
         return int(state.get(f"{side}{name}", 0))
 
+    def xg(side: str) -> float:
+        return float(state.get(f"{side}Xg", 0))
+
     home, away = state.get("homeTeam", "home"), state.get("awayTeam", "away")
     lines = [
         f"{home} {count('home', 'Goals')}-{count('away', 'Goals')} {away}   "
         f"{state.get('status', '?')}, clock {state.get('matchClock', '?')}, "
         f"period {state.get('period', '?')}",
+        f"xG:                {xg('home'):.2f} - {xg('away'):.2f}",
         f"shots (on target): {count('home', 'Shots')} ({count('home', 'ShotsOnTarget')}) - "
         f"{count('away', 'Shots')} ({count('away', 'ShotsOnTarget')})",
         f"cards yellow/red:  {count('home', 'YellowCards')}/{count('home', 'RedCards')} - "
@@ -269,9 +273,10 @@ def format_state(items: list[dict], last: int = 5) -> list[str]:
                 "card", ""
             )
             goal = "  GOAL" if event.get("isGoal") else ""
+            shot_xg = f"  xG {event['xg']:.2f}" if event.get("xg") is not None else ""
             lines.append(
                 f"  {event['matchClock']:>6}  {event['type']:<14} {event['team']:<18} "
-                f"{event.get('player') or '':<24} {outcome}{goal}".rstrip()
+                f"{event.get('player') or '':<24} {outcome}{goal}{shot_xg}".rstrip()
             )
     lines.append(f"fingerprint: {state_fingerprint(items)}")
     return lines

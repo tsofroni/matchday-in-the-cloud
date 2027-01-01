@@ -178,6 +178,8 @@ def _store_match(dynamodb):
             "homeGoals": 2,
             "homeShots": 5,
             "awayShots": 3,
+            "homeXg": 1.234,
+            "awayXg": 0.5,
             "status": "Full time",
             "matchClock": "95:41",
             "period": 2,
@@ -192,6 +194,7 @@ def _store_match(dynamodb):
             "team": "Home FC",
             "player": "A. Striker",
             "details": {"outcome": "Goal", "statsbombXg": 0.31},
+            "xg": 0.2875,
             "isGoal": True,
         },
         {"pk": "MATCH#other", "sk": "STATE", "homeGoals": 9},
@@ -207,6 +210,8 @@ def test_format_state_shows_score_counts_and_a_stable_fingerprint(table):
     lines = cloud.format_state(items)
     assert lines[0].startswith("Home FC 2-0 Away United   Full time, clock 95:41")
     assert "shots (on target): 5 (0) - 3 (0)" in lines
+    assert lines[1] == "xG:                1.23 - 0.50"
+    assert any(line.endswith("GOAL  xG 0.29") for line in lines)
     assert any("GOAL" in line and "A. Striker" in line for line in lines)
     assert lines[-1] == f"fingerprint: {cloud.state_fingerprint(items)}"
     assert cloud.state_fingerprint(items) == cloud.state_fingerprint(
