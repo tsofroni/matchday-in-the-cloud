@@ -6,9 +6,7 @@ Phase 6 question: **what does one replayed match cost, in cents?** Two answers, 
 2. **Measured:** Cost Explorer for a day with one clean replay session and nothing else (`make cost DAY=...`).
 
 Prices are list prices for **eu-central-1 (Frankfurt)** from the AWS Price List API, read on
-**2 January 2027** (offer files published between September and December 2026). Bedrock model prices
-are from third-party listings of the Bedrock price, which AWS does not publish in the Price List API;
-check [aws.amazon.com/bedrock/pricing](https://aws.amazon.com/bedrock/pricing/) before quoting them.
+**2 January 2027** (offer files published between September and December 2026).
 Free tiers are left out unless a line says so: the account has them, but a reader may not.
 
 ## 1. Bottom-up, one replay session
@@ -21,7 +19,7 @@ A session as run in Phases 3 to 5: deploy MatchdayStack, one replay at 10x (abou
 | **Kinesis shard-hour** | 1 shard × 1 h | $0.018 per shard-hour | **$0.0180** |
 | Kinesis PUT payload units | 4,159 records (each under 25 KB = 1 unit) | $0.0175 per million | $0.0001 |
 | Step Functions (Standard) | ~300 state transitions | $0.025 per 1,000 (first 4,000 a month free) | $0.0075 ($0 in the free tier) |
-| Lambda requests | ~250 (publisher ~100, processor ~100, catch-up, commentary) | $0.20 per million | $0.0001 |
+| Lambda requests | ~250 (publisher ~100, processor ~100, catch-up) | $0.20 per million | $0.0001 |
 | Lambda compute (arm64) | ~25 GB-seconds | $0.0000133334 per GB-second | $0.0003 |
 | DynamoDB writes | ~300 write request units | $0.7625 per million | $0.0002 |
 | DynamoDB reads | a few hundred read request units | $0.1525 per million | < $0.0001 |
@@ -31,12 +29,11 @@ A session as run in Phases 3 to 5: deploy MatchdayStack, one replay at 10x (abou
 | S3 and Athena | ~1 MB stored; a query scans at least 10 MB | $5 per TB scanned | < $0.0001 |
 | CloudWatch custom metrics | ~15 metrics get data in the hour (EMF) | $0.30 per metric-month, billed by the hour (~$0.0004 per metric-hour; 10 metrics free) | ~$0.006 |
 | CloudWatch Logs | a few MB of Lambda logs | $0.63 per GB ingested | ~$0.002 |
-| Bedrock, Claude Haiku 5.5 | 3 goals × ~400 input and up to ~400 output tokens | ~$0.11 / $0.55 per million (regional) | ~$0.0008 |
 | CloudFront + WAF | page views | flat-rate Free plan | $0 |
-| **Total** | | | **≈ $0.035, about 3.5 cents** |
+| **Total** | | | **≈ $0.034, about 3.4 cents** |
 
-Without the free tiers it is about **3.5 cents**; with them (Step Functions, Lambda, 10 metrics) about
-**2.3 cents**. **Half of it is the Kinesis shard-hour**, which bills whether or not a record flows.
+Without the free tiers it is about **3.4 cents**; with them (Step Functions, Lambda, 10 metrics) about
+**2.3 cents**. **Over half of it is the Kinesis shard-hour**, which bills whether or not a record flows.
 A second replay in the same hour adds well under 2 cents.
 
 What stands out:
@@ -48,7 +45,6 @@ What stands out:
 - **Metrics are the hidden line.** Custom metrics bill per metric per hour in which they receive data,
   so every new metric name or dimension value costs about $0.0004 an hour. That is why the load
   generator has no per-step dimension.
-- **The model is the cheapest part.** Three sentences from Haiku cost less than the log lines around them.
 
 ## 2. Measured with Cost Explorer
 
@@ -68,7 +64,7 @@ have **exactly one replay session and no other Matchday session**.
 
 ### Answer
 
-*Pending*: "One replayed match costs … cents, measured; the bottom-up estimate was 3.5 cents."
+*Pending*: "One replayed match costs … cents, measured; the bottom-up estimate was 3.4 cents."
 
 ## 3. What the Phase 6 extras cost
 

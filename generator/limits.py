@@ -3,8 +3,6 @@
 - run_load_test: invokes the loadgen Lambda once per step (N matches of tracking data for S s).
 - load_report: one row per minute from CloudWatch: what the shard took in, what it refused, and
   how far each consumer (Lambda processor, Fargate task) fell behind.
-- goal_event / check_commentary: invoke the commentary Lambda for a goal that is already stored,
-  to test the layer, the Bedrock permission and model access before a billed session.
 - cost_report: Cost Explorer for one day, by service, with credits and refunds left out, once for
   the project tag and once for the whole account. Each Cost Explorer call costs $0.01.
 
@@ -20,7 +18,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from generator.cloud import CloudError
 from infra.stacks.names import (
-    COMMENTARY_FUNCTION_NAME,
     LOADGEN_FUNCTION_NAME,
     PROCESSOR_FUNCTION_NAME,
     STREAM_NAME,
@@ -254,45 +251,3 @@ def _usd(value: float | None) -> str:
 
 def yesterday(today: date | None = None) -> date:
     return (today or datetime.now(UTC).date()) - timedelta(days=1)
-
-
-# --- commentary check ---------------------------------------------------------------------------
-
-
-def goal_event(items: list[dict]) -> dict:
-    """A MatchGoal event for the last stored goal, as the processor would have sent it."""
-    state = next((item for item in items if item.get("sk") == "STATE"), None)
-    goals = sorted(
-        (item for item in items if item.get("isGoal")), key=lambda item: item.get("seq", 0)
-    )
-    if state is None or not goals:
-        raise CloudError("no stored goal for this match: replay it once (make replay) first")
-    goal = goals[-1]
-    score = {"home": 0, "away": 0}
-    for item in goals:
-        score[item["scoringSide"]] += 1
-    detail = {
-        "matchId": goal["matchId"],
-        "eventId": goal["eventId"],
-        "seq": goal["seq"],
-        "matchClock": goal["matchClock"],
-        "team": goal["team"],
-        "side": goal["scoringSide"],
-        "player": goal.get("player"),
-        "ownGoal": goal.get("type") == "Own Goal For",
-        "homeTeam": state["homeTeam"],
-        "awayTeam": state["awayTeam"],
-        "score": score,
-        "xg": goal.get("xg"),
-    }
-    return {"source": "matchday.processor", "detail-type": "MatchGoal", "detail": detail}
-
-
-def check_commentary(lambda_client, event: dict) -> dict:
-    response = lambda_client.invoke(
-        FunctionName=COMMENTARY_FUNCTION_NAME, Payload=json.dumps(event).encode()
-    )
-    payload = json.loads(response["Payload"].read() or b"{}")
-    if response.get("FunctionError"):
-        raise CloudError(f"commentary Lambda failed: {payload.get('errorMessage')}")
-    return payload

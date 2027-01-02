@@ -25,8 +25,7 @@ Phase 3, the two consumers bound to it. Deploy it only for a replay session, as 
 [Phase 4](#phase-4--my-own-xg-model) adds xG to the processor and nothing new that bills.
 [Phase 5](#phase-5--the-live-fan-page) adds the public fan page: a third stack, FanStack, on CloudFront's
 flat-rate Free plan ($0), and nothing new that bills per hour.
-[Phase 6](#phase-6--limits-costs-and-lessons) adds the load test and goal commentary to CoreStack (free
-while idle) and a fourth stack, LoadTestStack, with a small Fargate task billed per hour: deploy it only
+[Phase 6](#phase-6--limits-costs-and-lessons) adds the load generator to CoreStack (free while idle) and a fourth stack, LoadTestStack, with a small Fargate task billed per hour: deploy it only
 for the Fargate test and destroy it in the same session.
 
 ---
@@ -1138,42 +1137,37 @@ Part A is done. Nothing billed by the hour is running; the page is public and co
 
 Phase 6 answers three questions: at what event rate does the 1-shard design break, what does one
 replayed match cost in cents, and which parts would move to containers or Flink. Design choices are in
-[ADR 0007](adr/0007-load-test-and-fargate.md) (load test and Fargate) and
-[ADR 0008](adr/0008-goal-commentary-bedrock.md) (goal commentary). Method and result tables:
+[ADR 0007](adr/0007-load-test-and-fargate.md) (load test and Fargate). Method and result tables:
 [load-test.md](load-test.md), [costs.md](costs.md), [serverless-vs-production.md](serverless-vs-production.md).
 
 What is new:
 
-- **In CoreStack (free while idle):** the load generator Lambda `matchday-loadgen`, and the goal
-  commentary Lambda `matchday-commentary` (a third target on the MatchGoal rule), with its own layer
-  that carries the Anthropic SDK. `make core-up` builds the layer first (pip, no Docker; the first time
-  takes a minute or two, later runs skip it).
+- **In CoreStack (free while idle):** the load generator Lambda `matchday-loadgen`.
 - **A fourth stack, LoadTestStack (billed per hour, deploy only for Part D):** a VPC with one public
   subnet and no NAT gateway, an ECS cluster and one small Fargate task that reads the stream.
 - **New mapping settings for MatchdayStack:** `PROCESSOR=off` pauses the Lambda consumer,
   `BATCH_SIZE` and `BATCH_WINDOW` change its batching. Without them, `make matchday-up` deploys exactly
   what Phase 5 deployed.
-- **New commands:** `make commentary-check`, `make cost`, `make load-test`, `make load-report`,
+- **New commands:** `make cost`, `make load-test`, `make load-report`,
   `make loadtest-up`, `make loadtest-down`, and `make tracking` (local preview).
 
 ### What gets billed, and what does not
 
 | Part | Where | Billed when | Cost for this project |
 |---|---|---|---|
-| Lambdas `matchday-loadgen` and `matchday-commentary`, the layer | CoreStack | per invocation | $0 while idle; a load test ~$0.006, commentary < $0.001 per match |
-| Bedrock, Claude Haiku 5.5 | — | per token | 3 goals: < $0.001 per replay |
+| Lambda `matchday-loadgen` | CoreStack | per invocation | $0 while idle; a load test ~$0.006 |
 | Cost Explorer API | — | **$0.01 per call** | `make cost` makes 2 calls: $0.02 |
 | **Kinesis stream `matchday-events`** | **MatchdayStack** | **every hour it exists** | **$0.018 per hour**, as before; the load test adds ~$0.004 in PUT units and ~$0.004 of Firehose |
 | **Fargate task + its public IPv4 address** | **LoadTestStack** | **every hour the task runs** | **~$0.016 per hour** (0.25 vCPU and 0.5 GB arm64, plus $0.005 for the IPv4 address) |
 | VPC, subnet, internet gateway, ECS cluster, log group | LoadTestStack | never (no NAT gateway, no endpoints) | $0 |
 
-Prices: AWS Price List for eu-central-1, read on 2 January 2027; Bedrock from the Bedrock pricing page
-(check it, see [costs.md](costs.md)). The $5 budget alert stays on.
+Prices: AWS Price List for eu-central-1, read on 2 January 2027 (see [costs.md](costs.md)). The $5
+budget alert stays on.
 
 | Part | What you do | Billed? | Time |
 |---|---|---|---|
-| **A** (today) | Update CoreStack, enable Bedrock model access, test the commentary, get the 1 January cost | $0.02 (Cost Explorer) | ~20 min |
-| **B** (a day with **no other session**) | One clean replay with AI commentary on the page, **tear down**; the next day `make cost` for that day | ~$0.03, plus $0.02 the next day | ~30 min |
+| **A** (today) | Update CoreStack, get the 1 January cost | $0.02 (Cost Explorer) | ~15 min |
+| **B** (a day with **no other session**) | One clean replay, **tear down**; the next day `make cost` for that day | ~$0.03, plus $0.02 the next day | ~30 min |
 | **C + D** (another day, one session) | Lambda load test, then the Fargate load test, **tear down both stacks** | ~$0.05 | ~45 min |
 | **E** (optional, in the C + D session) | Replay with `BATCH_WINDOW=0`: is it under a second? | in the same hour | ~15 min |
 
@@ -1182,7 +1176,7 @@ counted as part of "one match".
 
 ---
 
-### Part A — Deploy the free part and test the commentary
+### Part A — Deploy the free part
 
 1. **Get the Phase 6 code** after the pull request is merged: `git switch main`, `git pull`, activate
    the venv, `make install`, `make test`.
@@ -1196,24 +1190,7 @@ counted as part of "one match".
    It prints the first frames of a synthetic match: the ball's position, 11 players per team, about
    570 bytes per frame.
 
-3. **Bedrock model access** (console, once, only if asked):
-
-   Bedrock no longer has a *Model access* page to request from: serverless models that are offered in
-   the region are enabled by default. Anthropic models can still ask for a short **use-case form** the
-   first time. To get it out of the way, open **Amazon Bedrock** in **eu-central-1 (Frankfurt)** →
-   **Model catalog** → **Claude Haiku 5.5**, and open it in the **playground**. If a form appears, describe
-   the use as *a hobby project that writes one sentence of football commentary per goal from match data*.
-   If no form appears, there is nothing to do.
-
-   In Frankfurt, Claude Haiku 5.5 runs through **cross-region inference**: the function calls the **EU inference
-   profile** `eu.anthropic.claude-haiku-5-5`, and Bedrock serves each request in one of six EU regions, not necessarily Frankfurt. That is fine for
-   public match facts and needs nothing from you; billing stays in your account and in eu-central-1.
-   Details in [ADR 0008](adr/0008-goal-commentary-bedrock.md).
-
-   Without access, nothing breaks: the page shows goals without commentary, and the function counts
-   `CommentaryFailed`.
-
-4. **Sign in, review the diff and deploy CoreStack:**
+3. **Sign in, review the diff and deploy CoreStack:**
 
    ```powershell
    aws login --profile matchday
@@ -1222,24 +1199,11 @@ counted as part of "one match".
    make core-up BUDGET_EMAIL=you@example.com
    ```
 
-   Expected diff in CoreStack: **new** functions `matchday-loadgen` and `matchday-commentary` with their
-   roles and log groups, a **layer version** (the commentary layer), one more **target** on the
-   MatchGoal rule and a Lambda permission for `events.amazonaws.com`. The commentary role has
-   `bedrock:InvokeModel` on the EU inference profile for Claude Haiku 5.5 and, only through that profile, on the model in the EU regions. LoadTestStack shows as new:
-   **deploy only CoreStack in this step.**
+   Expected diff in CoreStack: **new** function `matchday-loadgen` with its role and log group; its role
+   may only call `kinesis:PutRecords` on the stream. LoadTestStack shows as new: **deploy only CoreStack
+   in this step.**
 
-5. **Test the commentary** against the last goal stored from Phase 5 (free, one model call):
-
-   ```powershell
-   make commentary-check MATCH=3895232
-   ```
-
-   Expected: `AI commentary: …` with one factual sentence about Jeremie Frimpong's goal in minute 94.
-   If it says *already has a commentary*, it worked before: the text is written once per goal. If it
-   says *no stored goal*, the state was reset: it will be tested in Part B instead.
-   📸 Screenshot the output.
-
-6. **Get the cost of 1 January** (Phases 3, 4 and 5; $0.02):
+4. **Get the cost of 1 January** (Phases 3, 4 and 5; $0.02):
 
    ```powershell
    make cost DAY=2027-01-01
@@ -1248,7 +1212,7 @@ counted as part of "one match".
    It prints costs by service for the `project=matchday` tag and for the whole account, credits and
    refunds excluded. Send me the two totals; they go into [costs.md](costs.md).
 
-7. **Switch the WAF rate limit to block** (if you haven't yet, see Phase 5 Part A, step 5.3): the Phase 5
+5. **Switch the WAF rate limit to block** (if you haven't yet, see Phase 5 Part A, step 5.3): the Phase 5
    screenshot shows *Rate limiting: Enabled, Monitor mode*. In monitor mode the rule only counts.
 
 ---
@@ -1260,7 +1224,7 @@ Do this on a day with **no other Matchday session**.
 1. **Start of the session:** `git pull`, activate the venv, `aws login --profile matchday`,
    `$env:AWS_PROFILE = "matchday"`.
 
-2. **Reset the stored match** (free), so the replay stores and comments every goal again:
+2. **Reset the stored match** (free), so the replay stores every event again:
 
    ```powershell
    make reset-state MATCH=3895232
@@ -1278,8 +1242,7 @@ Do this on a day with **no other Matchday session**.
    make replay MATCH=3895232
    ```
 
-   A second or two after each goal, a line labelled **AI commentary** appears under it.
-   📸 Screenshot the feed with all three goals and their commentary at full time.
+   📸 Screenshot the page at full time.
 
 5. **Tear down. ⏱ Billing stops here.**
 
@@ -1477,13 +1440,6 @@ When the series is done and you want a clean account:
 | The page says *Reconnecting…* all the time | The API key expired (7 days after the last `make core-up`): run `make core-up` and reload the page |
 | The page never updates during a replay, but `make state` does | Check **CloudWatch → Matchday → `PublishFailed`** and the processor log for `Live message not published`. An `AccessDenied` means the processor's role lacks `appsync:EventPublish`: deploy CoreStack again |
 | The page shows the final score as soon as it opens | The state from an earlier replay is still stored: `make reset-state MATCH=3895232` before the next replay |
-| `make core-up` fails: `... Run \`make layers\` first` or a pip error while building the layer | The commentary layer is built with pip: check the internet connection and run `make layers` on its own to see the error. `python -m infra.build_layers --force` rebuilds it from scratch |
-| `make commentary-check`: `No commentary (failed): CommentaryError('API error 403')` or *access* in the log | Model access is missing: open Claude Haiku 5.5 in the Bedrock playground in eu-central-1 and submit the use-case form if it asks (Phase 6 Part A, step 3) |
-| `make commentary-check`: `CommentaryError('API error 404')` with no text after it | CoreStack still has the first version (bedrock-mantle endpoint, which doesn't offer Claude Haiku 5.5 in Frankfurt): `git pull` and `make core-up` |
-| `make commentary-check`: `API error 400` or `404` with a message | Bedrock's message says what it rejected (model ID, parameter, access). Send me the line |
-| `make commentary-check`: `Task timed out after 30.00 seconds` | CoreStack is from before the fix (the function had 256 MB and loaded the SDK inside the request): `git pull` and `make core-up`. The function now has 1024 MB and 60 s |
-| `make commentary-check`: `Function not found: matchday-commentary` | CoreStack is older than Phase 6: Part A, step 4 |
-| No *AI commentary* lines on the page, goals are fine | Check **CloudWatch → Matchday → `CommentaryFailed`** and the log group `/aws/lambda/matchday-commentary`. The goal item may already have a commentary from an earlier run: `make reset-state` before the replay |
 | `make load-test` fails: `Stream matchday-events not found` in the step result | MatchdayStack is not deployed (Part C, step 2) |
 | `make load-test` shows `late` above 0 from a low step on | The Lambda couldn't send fast enough, not Kinesis. Note it; the steps above it measure the Lambda, not the shard |
 | `make load-report` shows only `-` | CloudWatch needs 1–2 minutes; try again. Check `LOAD_MINUTES` covers the test |

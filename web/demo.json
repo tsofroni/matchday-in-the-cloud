@@ -1,5 +1,5 @@
 {
- "note": "Recorded live messages for the test fixture (Leverkusen 3-0 Bayern, StatsBomb open data). Written by python -m generator demo-page. The commentary lines are fixed sample text to show the layout: no model is called for the demo.",
+ "note": "Recorded live messages for the test fixture (Leverkusen 3-0 Bayern, StatsBomb open data). Written by python -m generator demo-page.",
  "updates": [
   {
    "type": "update",
@@ -217,13 +217,6 @@
      "shotType": "Open Play"
     }
    ],
-   "publishedAt": "2027-01-01T12:00:00.000Z"
-  },
-  {
-   "type": "commentary",
-   "matchId": "3895232",
-   "eventId": "b1eb5bd8-29a5-4595-8851-7fab15cd4580",
-   "text": "Sample text, not written by a model: Josip Stanišić scores for Bayer Leverkusen in minute 17.",
    "publishedAt": "2027-01-01T12:00:00.000Z"
   },
   {
@@ -757,13 +750,6 @@
      "shotType": "Open Play"
     }
    ],
-   "publishedAt": "2027-01-01T12:00:00.000Z"
-  },
-  {
-   "type": "commentary",
-   "matchId": "3895232",
-   "eventId": "330f17c4-2155-40b4-ba0c-7cfe8dded159",
-   "text": "Sample text, not written by a model: Alejandro Grimaldo García scores for Bayer Leverkusen in minute 49.",
    "publishedAt": "2027-01-01T12:00:00.000Z"
   },
   {
@@ -1707,13 +1693,6 @@
      "shotType": "Open Play"
     }
    ],
-   "publishedAt": "2027-01-01T12:00:00.000Z"
-  },
-  {
-   "type": "commentary",
-   "matchId": "3895232",
-   "eventId": "57cf2298-1d5f-4ddc-b495-a7c5a1293725",
-   "text": "Sample text, not written by a model: Jeremie Frimpong scores for Bayer Leverkusen in minute 94.",
    "publishedAt": "2027-01-01T12:00:00.000Z"
   },
   {

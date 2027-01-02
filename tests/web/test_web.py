@@ -34,19 +34,10 @@ def test_page_subscribes_with_the_appsync_events_protocol():
 def test_demo_file_is_current_and_in_the_live_shape():
     committed = json.loads((WEB / "demo.json").read_text(encoding="utf-8"))
     assert committed == json.loads(json.dumps(demo_page.build_demo(), ensure_ascii=False))
-    commentary = [u for u in committed["updates"] if u["type"] == "commentary"]
-    assert len(commentary) == 3  # one per goal, marked as sample text
-    assert all(c["text"].startswith("Sample text, not written by a model") for c in commentary)
-    updates = [u for u in committed["updates"] if u["type"] == "update"]
+    updates = committed["updates"]
+    assert all(u["type"] == "update" for u in updates)
     final = updates[-1]["state"]
     assert (final["home"]["goals"], final["away"]["goals"]) == (3, 0)
     assert final["status"] == "Full time"
     sent = {e["eventId"] for u in updates for e in u["events"]}
     assert len(sent) == final["keyEvents"]
-
-
-def test_commentary_is_shown_as_text_and_labelled_as_ai():
-    script = (WEB / "app.js").read_text(encoding="utf-8")
-    assert 'update.type === "commentary"' in script
-    assert "AI commentary" in script
-    assert "innerHTML" not in script

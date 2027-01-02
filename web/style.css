@@ -107,8 +107,6 @@ h2 { font-size: 1rem; margin: 0; }
 .feed li.fresh { animation: fresh 2s ease-out; }
 .feed .clock { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .feed .what small { display: block; font-weight: 400; color: var(--text-secondary); }
-.feed .what .commentary { font-style: italic; margin-top: 2px; }
-.feed .ai-label { font-style: normal; font-size: 0.75rem; letter-spacing: 0.02em; text-transform: uppercase; border: 1px solid var(--grid); border-radius: 4px; padding: 0 4px; margin-right: 2px; }
 .feed .xg { color: var(--text-secondary); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 .feed .swatch { align-self: center; }
 @keyframes fresh { from { background: var(--grid); } to { background: transparent; } }

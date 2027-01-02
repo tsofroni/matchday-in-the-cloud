@@ -86,8 +86,6 @@ def test_channel_and_live_shapes():
     event = live_event(item)
     assert event["outcome"] == "Goal" and event["xg"] == 0.1591
     assert not {"pk", "sk", "location", "details", "lagMs", "statsbombXg"} & set(event)
-    assert "commentary" not in event  # only once the commentary Lambda wrote one
-    assert live_event({**item, "commentary": "A goal."})["commentary"] == "A goal."
 
     state = live_state(
         {

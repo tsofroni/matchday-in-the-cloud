@@ -68,10 +68,9 @@ plan, with the WAF web ACL the plan attaches. Everything else is **CoreStack**. 
 idle ([ADR 0001](adr/0001-two-stacks-and-cost-guardrails.md),
 [ADR 0003](adr/0003-match-clock-and-stream.md),
 [ADR 0004](adr/0004-processing-and-match-state.md), [ADR 0006](adr/0006-fan-page.md)).
-Phase 6 adds a load generator and a goal commentary Lambda (Claude Haiku on Bedrock) to CoreStack, and
-**LoadTestStack**, a second orange box: one Fargate task that reads the stream with in-memory state,
-deployed only for a load-test session ([ADR 0007](adr/0007-load-test-and-fargate.md),
-[ADR 0008](adr/0008-goal-commentary-bedrock.md)). Where this design stops and what would move to Flink or
+Phase 6 adds a load generator to CoreStack, and **LoadTestStack**, a second orange box: one Fargate
+task that reads the stream with in-memory state, deployed only for a load-test session
+([ADR 0007](adr/0007-load-test-and-fargate.md)). Where this design stops and what would move to Flink or
 containers: [serverless-vs-production.md](serverless-vs-production.md).
 
 ```mermaid
@@ -108,8 +107,6 @@ flowchart LR
   end
   subgraph core4["CoreStack: Phase 6"]
     lg["Load generator Lambda<br/>tracking frames"]
-    com["Commentary Lambda"]
-    br["Bedrock<br/>Claude Haiku 5.5"]
   end
   subgraph lt["LoadTestStack: ~$0.016 per hour"]
     fg["Fargate consumer<br/>state in memory, no NAT"]
@@ -133,9 +130,6 @@ flowchart LR
   site -- "/ (OAC)" --> cdn -- "page, catch-up" --> fans
   lg -- "put_records" --> kds
   kds -- "GetRecords loop" --> fg
-  eb -- "MatchGoal" --> com -- "one call per goal" --> br
-  com -- "text once" --> ddb
-  com -- "commentary message" --> appsync
 ```
 
 ## 3. The differences

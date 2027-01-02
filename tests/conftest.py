@@ -1,7 +1,6 @@
 """Shared test setup: fake AWS credentials and Powertools settings, never real AWS."""
 
 import os
-from pathlib import Path
 
 os.environ.update(
     {
@@ -17,7 +16,3 @@ os.environ.update(
     }
 )
 os.environ.pop("AWS_PROFILE", None)
-# CDK tests synthesize CoreStack with a stub instead of the real commentary layer (make layers).
-os.environ["MATCHDAY_COMMENTARY_LAYER"] = str(
-    Path(__file__).parent / "fixtures" / "commentary_layer_stub"
-)

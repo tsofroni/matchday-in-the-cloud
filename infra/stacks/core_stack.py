@@ -14,8 +14,8 @@ Rule from CLAUDE.md: nothing that bills per hour lives here. That means:
 - from Phase 5: the AppSync Events API the processor publishes to, and the catch-up Lambda behind
   a function URL. Both bill per request only. FanStack (the fan page's bucket and CloudFront
   distribution) finds the function URL through an SSM parameter (ADR 0006).
-- from Phase 6: the load generator Lambda (synthetic tracking data into the stream, ADR 0007) and
-  the goal commentary Lambda (Claude Haiku on Amazon Bedrock, ADR 0008). Both bill per call only.
+- from Phase 6: the load generator Lambda (synthetic tracking data into the stream, ADR 0007). It
+  bills per call only.
 """
 
 from pathlib import Path
@@ -46,7 +46,6 @@ from infra.stacks.names import (
     ARCHIVE_RAW_PREFIX,
     CATCHUP_FUNCTION_NAME,
     CATCHUP_URL_DOMAIN_PARAM,
-    COMMENTARY_FUNCTION_NAME,
     EVENTS_API_NAME,
     LOADGEN_FUNCTION_NAME,
     MATCH_STATE_TABLE_NAME,
@@ -92,21 +91,6 @@ LIVE_NAMESPACE = "matches"  # same as services/common/live_event.py
 # The fan page's API key is public (it is served to every browser) and can only subscribe. It
 # expires this many days after each deploy of CoreStack; `make core-up` renews it.
 API_KEY_DAYS = 7
-# Phase 6: the commentary model on Amazon Bedrock and its own layer, built by `make layers`
-# (infra/build_layers.py). In eu-central-1, Claude Haiku 5.5 runs only through an inference
-# profile: `eu.` serves each request in one of these EU regions (AWS model card, January 2027).
-DEFAULT_COMMENTARY_MODEL = "eu.anthropic.claude-haiku-5-5"
-EU_PROFILE_REGIONS = (
-    "eu-central-1",
-    "eu-north-1",
-    "eu-south-1",
-    "eu-south-2",
-    "eu-west-1",
-    "eu-west-3",
-)
-PROFILE_PREFIXES = ("eu", "us", "global", "apac", "jp", "au", "ca", "in")
-DEFAULT_COMMENTARY_LAYER_DIR = REPO_ROOT / "build" / "layers" / "commentary"
-
 SHOTS_PER_TEAM_QUERY = f"""-- Shots and goals per team and match, from the raw archive.
 -- The archive is at-least-once (a replayed match is archived twice), so count distinct events.
 SELECT matchid,
@@ -146,8 +130,6 @@ class CoreStack(Stack):
         forecast_threshold_usd: float = 5,
         actual_threshold_usd: float = 15,
         watchdog_max_age_hours: int = 6,
-        commentary_layer_dir: Path = DEFAULT_COMMENTARY_LAYER_DIR,
-        commentary_model: str = DEFAULT_COMMENTARY_MODEL,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -170,9 +152,6 @@ class CoreStack(Stack):
         self.archive_bucket = self._add_archive_bucket()
         self._add_athena(self.archive_bucket)
         self.loadgen = self._add_loadgen()
-        self.commentary = self._add_commentary(
-            self.state_table, self.events_api, commentary_layer_dir, commentary_model
-        )
 
     def _powertools_layer(self) -> lambda_.ILayerVersion:
         """One layer reference for every function in the stack."""
@@ -769,7 +748,7 @@ class CoreStack(Stack):
         CfnOutput(self, "CatchUpFunctionName", value=fn.function_name)
         return fn
 
-    # --- Phase 6: load test and goal commentary ------------------------------------------------
+    # --- Phase 6: load test ------------------------------------------------------------------
 
     def _add_loadgen(self) -> lambda_.Function:
         """Synthetic tracking data into the stream, one load-test step per invocation (ADR 0007)."""
@@ -803,90 +782,4 @@ class CoreStack(Stack):
             )
         )
         CfnOutput(self, "LoadGenFunctionName", value=fn.function_name)
-        return fn
-
-    def _bedrock_statements(self, model: str) -> list[iam.PolicyStatement]:
-        """InvokeModel for this one model only (ADR 0008).
-
-        With an inference profile ID (`eu.anthropic...`), the role needs the profile in this
-        region and the foundation model in every region the profile may route to; the condition
-        lets the foundation model be called only through that profile.
-        """
-        prefix, _, base = model.partition(".")
-        if prefix not in PROFILE_PREFIXES:
-            return [
-                iam.PolicyStatement(
-                    actions=["bedrock:InvokeModel"],
-                    resources=[f"arn:aws:bedrock:{self.region}::foundation-model/{model}"],
-                )
-            ]
-        profile_arn = self.format_arn(
-            service="bedrock", resource="inference-profile", resource_name=model
-        )
-        regions = EU_PROFILE_REGIONS if prefix == "eu" else ("*",)
-        return [
-            iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=[profile_arn]),
-            iam.PolicyStatement(
-                actions=["bedrock:InvokeModel"],
-                resources=[
-                    f"arn:aws:bedrock:{region}::foundation-model/{base}" for region in regions
-                ],
-                conditions={"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
-            ),
-        ]
-
-    def _add_commentary(
-        self, table: dynamodb.Table, api: appsync.EventApi, layer_dir: Path, model: str
-    ) -> lambda_.Function:
-        """One sentence per goal from Claude Haiku on Amazon Bedrock (ADR 0008)."""
-        if not (layer_dir / "python").is_dir():
-            raise FileNotFoundError(
-                f"Commentary layer not found in {layer_dir}. Run `make layers` first."
-            )
-        layer = lambda_.LayerVersion(
-            self,
-            "CommentaryLayer",
-            code=lambda_.Code.from_asset(str(layer_dir), exclude=[".requirements-sha256"]),
-            compatible_runtimes=[lambda_.Runtime.PYTHON_3_13],
-            compatible_architectures=[lambda_.Architecture.ARM_64],
-            description="Anthropic SDK (Bedrock client) and Powertools for the commentary Lambda",
-        )
-        fn = lambda_.Function(
-            self,
-            "Commentary",
-            function_name=COMMENTARY_FUNCTION_NAME,
-            description="Writes a one-line AI commentary for each goal (Claude Haiku on Bedrock)",
-            runtime=lambda_.Runtime.PYTHON_3_13,
-            architecture=lambda_.Architecture.ARM_64,
-            handler="services.commentary.handler.lambda_handler",
-            code=lambda_.Code.from_asset(str(REPO_ROOT), exclude=SERVICES_PACKAGE_EXCLUDES),
-            # Its own layer only, not the managed Powertools layer: no two copies of pydantic.
-            layers=[layer],
-            # CPU grows with memory: at 256 MB, loading the Anthropic SDK alone took most of 30 s.
-            memory_size=1024,
-            timeout=Duration.seconds(60),
-            log_group=self._log_group("CommentaryLogs", f"/aws/lambda/{COMMENTARY_FUNCTION_NAME}"),
-            environment={
-                "TABLE_NAME": table.table_name,
-                "EVENTS_HTTP_DOMAIN": api.http_dns,
-                "COMMENTARY_MODEL": model,
-                "POWERTOOLS_SERVICE_NAME": "commentary",
-                "POWERTOOLS_METRICS_NAMESPACE": "Matchday",
-                "POWERTOOLS_LOG_LEVEL": "INFO",
-            },
-        )
-        # Read the goal's event item, write its commentary once.
-        fn.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["dynamodb:GetItem", "dynamodb:UpdateItem"], resources=[table.table_arn]
-            )
-        )
-        for statement in self._bedrock_statements(model):
-            fn.add_to_role_policy(statement)
-        self.live_namespace.grant_publish(fn)
-        # EventBridge invokes it asynchronously: two retries, then the goal goes without one.
-        self.goals_rule.add_target(
-            targets.LambdaFunction(fn, retry_attempts=2, max_event_age=Duration.minutes(10))
-        )
-        CfnOutput(self, "CommentaryFunctionName", value=fn.function_name)
         return fn

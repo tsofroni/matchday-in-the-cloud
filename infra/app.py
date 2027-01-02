@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import aws_cdk as cdk  # noqa: E402
 
-from infra.stacks.core_stack import DEFAULT_COMMENTARY_MODEL, CoreStack  # noqa: E402
+from infra.stacks.core_stack import CoreStack  # noqa: E402
 from infra.stacks.fan_stack import FanStack  # noqa: E402
 from infra.stacks.loadtest_stack import LoadTestStack  # noqa: E402
 from infra.stacks.matchday_stack import (  # noqa: E402
@@ -22,8 +22,6 @@ from infra.stacks.matchday_stack import (  # noqa: E402
 )
 
 REGION = "eu-central-1"
-# Tests point this at a tiny stub, so a synth never copies the real 60 MB layer.
-COMMENTARY_LAYER_ENV = "MATCHDAY_COMMENTARY_LAYER"
 
 
 def _context_flag(app: cdk.App, key: str, default: bool) -> bool:
@@ -52,12 +50,6 @@ def build_app(app: cdk.App) -> cdk.App:
         forecast_threshold_usd=float(app.node.try_get_context("budgetForecastUsd") or 5),
         actual_threshold_usd=float(app.node.try_get_context("budgetActualUsd") or 15),
         watchdog_max_age_hours=int(app.node.try_get_context("watchdogMaxAgeHours") or 6),
-        commentary_layer_dir=Path(
-            app.node.try_get_context("commentaryLayerDir")
-            or os.getenv(COMMENTARY_LAYER_ENV)
-            or Path(__file__).resolve().parent.parent / "build" / "layers" / "commentary"
-        ),
-        commentary_model=app.node.try_get_context("commentaryModel") or DEFAULT_COMMENTARY_MODEL,
         description="Matchday in the Cloud: always-on core (budget, stack watchdog).",
     )
     MatchdayStack(

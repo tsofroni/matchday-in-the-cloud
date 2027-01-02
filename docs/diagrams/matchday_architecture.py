@@ -26,7 +26,6 @@ from diagrams.aws.database import Dynamodb
 from diagrams.aws.general import Users
 from diagrams.aws.integration import SNS, SQS, Appsync, Eventbridge, EventbridgeRule, StepFunctions
 from diagrams.aws.management import Cloudwatch
-from diagrams.aws.ml import Bedrock
 from diagrams.aws.network import CloudFront
 from diagrams.aws.storage import S3
 from diagrams.generic.database import SQL
@@ -89,8 +88,6 @@ with Diagram(
 
         with Cluster("CoreStack: Phase 6 (no hourly cost)", graph_attr=SUB_CLUSTER):
             loadgen = Lambda("Load generator\nN matches x 25 frames/s\nthrottles counted")
-            commentary = Lambda("Goal commentary\none sentence, written once")
-            bedrock = Bedrock("Bedrock\nClaude Haiku 5.5")
 
         with Cluster(
             "LoadTestStack: load-test session only, ~$0.016 per hour",
@@ -130,10 +127,6 @@ with Diagram(
     appsync >> Edge(label="WebSocket push", **BUILT) >> fans
     cdn >> Edge(label="page, catch-up", **BUILT) >> fans
 
-    # Phase 6: load test, Fargate comparison, goal commentary
+    # Phase 6: load test and Fargate comparison
     loadgen >> Edge(label="tracking frames\nput_records", **BUILT) >> stream
     stream >> Edge(label="GetRecords loop", **BUILT) >> consumer
-    goals >> Edge(label="MatchGoal", **BUILT) >> commentary
-    commentary >> Edge(label="one call per goal", **BUILT) >> bedrock
-    commentary >> Edge(label="text once", **BUILT) >> state
-    commentary >> Edge(label="commentary message", **BUILT) >> appsync
