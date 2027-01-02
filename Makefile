@@ -211,7 +211,8 @@ shots:
 
 # Architecture diagrams (docs/architecture.md). Needs: pip install -r requirements-docs.txt and Graphviz.
 diagrams:
-	cd docs/diagrams && $(PYTHON) real_architecture.py && $(PYTHON) matchday_architecture.py
+	cd docs/diagrams && $(PYTHON) real_architecture.py && $(PYTHON) matchday_architecture.py \
+		&& $(PYTHON) captain_routing.py
 
 # xG model (Phase 4, ADR 0005). Local only, needs: pip install -r requirements-model.txt.
 # shots-data streams about 8 GB of StatsBomb event files once and keeps only the shots (data/shots/).
