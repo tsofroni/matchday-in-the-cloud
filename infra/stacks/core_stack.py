@@ -92,9 +92,19 @@ LIVE_NAMESPACE = "matches"  # same as services/common/live_event.py
 # The fan page's API key is public (it is served to every browser) and can only subscribe. It
 # expires this many days after each deploy of CoreStack; `make core-up` renews it.
 API_KEY_DAYS = 7
-# Phase 6: the commentary model on Amazon Bedrock (bedrock-mantle endpoint) and its own layer,
-# built by `make layers` (infra/build_layers.py).
-DEFAULT_COMMENTARY_MODEL = "anthropic.claude-haiku-5-5"
+# Phase 6: the commentary model on Amazon Bedrock and its own layer, built by `make layers`
+# (infra/build_layers.py). In eu-central-1, Claude Haiku 5.5 runs only through an inference
+# profile: `eu.` serves each request in one of these EU regions (AWS model card, January 2027).
+DEFAULT_COMMENTARY_MODEL = "eu.anthropic.claude-haiku-5-5"
+EU_PROFILE_REGIONS = (
+    "eu-central-1",
+    "eu-north-1",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-west-1",
+    "eu-west-3",
+)
+PROFILE_PREFIXES = ("eu", "us", "global", "apac", "jp", "au", "ca", "in")
 DEFAULT_COMMENTARY_LAYER_DIR = REPO_ROOT / "build" / "layers" / "commentary"
 
 SHOTS_PER_TEAM_QUERY = f"""-- Shots and goals per team and match, from the raw archive.
@@ -795,6 +805,36 @@ class CoreStack(Stack):
         CfnOutput(self, "LoadGenFunctionName", value=fn.function_name)
         return fn
 
+    def _bedrock_statements(self, model: str) -> list[iam.PolicyStatement]:
+        """InvokeModel for this one model only (ADR 0008).
+
+        With an inference profile ID (`eu.anthropic...`), the role needs the profile in this
+        region and the foundation model in every region the profile may route to; the condition
+        lets the foundation model be called only through that profile.
+        """
+        prefix, _, base = model.partition(".")
+        if prefix not in PROFILE_PREFIXES:
+            return [
+                iam.PolicyStatement(
+                    actions=["bedrock:InvokeModel"],
+                    resources=[f"arn:aws:bedrock:{self.region}::foundation-model/{model}"],
+                )
+            ]
+        profile_arn = self.format_arn(
+            service="bedrock", resource="inference-profile", resource_name=model
+        )
+        regions = EU_PROFILE_REGIONS if prefix == "eu" else ("*",)
+        return [
+            iam.PolicyStatement(actions=["bedrock:InvokeModel"], resources=[profile_arn]),
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel"],
+                resources=[
+                    f"arn:aws:bedrock:{region}::foundation-model/{base}" for region in regions
+                ],
+                conditions={"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
+            ),
+        ]
+
     def _add_commentary(
         self, table: dynamodb.Table, api: appsync.EventApi, layer_dir: Path, model: str
     ) -> lambda_.Function:
@@ -841,17 +881,8 @@ class CoreStack(Stack):
                 actions=["dynamodb:GetItem", "dynamodb:UpdateItem"], resources=[table.table_arn]
             )
         )
-        # Inference on the bedrock-mantle endpoint, for this one model only. The action's
-        # resource is the account's Bedrock project; the condition pins the model.
-        fn.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["bedrock-mantle:CreateInference"],
-                resources=[
-                    self.format_arn(service="bedrock-mantle", resource="project", resource_name="*")
-                ],
-                conditions={"StringEquals": {"bedrock-mantle:Model": model}},
-            )
-        )
+        for statement in self._bedrock_statements(model):
+            fn.add_to_role_policy(statement)
         self.live_namespace.grant_publish(fn)
         # EventBridge invokes it asynchronously: two retries, then the goal goes without one.
         self.goals_rule.add_target(

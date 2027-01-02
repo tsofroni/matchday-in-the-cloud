@@ -1205,8 +1205,8 @@ counted as part of "one match".
    the use as *a hobby project that writes one sentence of football commentary per goal from match data*.
    If no form appears, there is nothing to do.
 
-   In Frankfurt, Claude Haiku 5.5 runs through **cross-region inference**: Bedrock serves the request in
-   an EU region (or, on the global route, any region), not necessarily in Frankfurt. That is fine for
+   In Frankfurt, Claude Haiku 5.5 runs through **cross-region inference**: the function calls the **EU inference
+   profile** `eu.anthropic.claude-haiku-5-5`, and Bedrock serves each request in one of six EU regions, not necessarily Frankfurt. That is fine for
    public match facts and needs nothing from you; billing stays in your account and in eu-central-1.
    Details in [ADR 0008](adr/0008-goal-commentary-bedrock.md).
 
@@ -1225,7 +1225,7 @@ counted as part of "one match".
    Expected diff in CoreStack: **new** functions `matchday-loadgen` and `matchday-commentary` with their
    roles and log groups, a **layer version** (the commentary layer), one more **target** on the
    MatchGoal rule and a Lambda permission for `events.amazonaws.com`. The commentary role has
-   `bedrock-mantle:CreateInference` with a condition on the model. LoadTestStack shows as new:
+   `bedrock:InvokeModel` on the EU inference profile for Claude Haiku 5.5 and, only through that profile, on the model in the EU regions. LoadTestStack shows as new:
    **deploy only CoreStack in this step.**
 
 5. **Test the commentary** against the last goal stored from Phase 5 (free, one model call):
@@ -1479,7 +1479,8 @@ When the series is done and you want a clean account:
 | The page shows the final score as soon as it opens | The state from an earlier replay is still stored: `make reset-state MATCH=3895232` before the next replay |
 | `make core-up` fails: `... Run \`make layers\` first` or a pip error while building the layer | The commentary layer is built with pip: check the internet connection and run `make layers` on its own to see the error. `python -m infra.build_layers --force` rebuilds it from scratch |
 | `make commentary-check`: `No commentary (failed): CommentaryError('API error 403')` or *access* in the log | Model access is missing: open Claude Haiku 5.5 in the Bedrock playground in eu-central-1 and submit the use-case form if it asks (Phase 6 Part A, step 3) |
-| `make commentary-check`: `CommentaryError('API error 400')` or `404` | The endpoint rejected the model ID or route. Send me the line: the ID or endpoint must change (ADR 0008, *Where the request runs*) |
+| `make commentary-check`: `CommentaryError('API error 404')` with no text after it | CoreStack still has the first version (bedrock-mantle endpoint, which doesn't offer Claude Haiku 5.5 in Frankfurt): `git pull` and `make core-up` |
+| `make commentary-check`: `API error 400` or `404` with a message | Bedrock's message says what it rejected (model ID, parameter, access). Send me the line |
 | `make commentary-check`: `Task timed out after 30.00 seconds` | CoreStack is from before the fix (the function had 256 MB and loaded the SDK inside the request): `git pull` and `make core-up`. The function now has 1024 MB and 60 s |
 | `make commentary-check`: `Function not found: matchday-commentary` | CoreStack is older than Phase 6: Part A, step 4 |
 | No *AI commentary* lines on the page, goals are fine | Check **CloudWatch → Matchday → `CommentaryFailed`** and the log group `/aws/lambda/matchday-commentary`. The goal item may already have a commentary from an earlier run: `make reset-state` before the replay |
