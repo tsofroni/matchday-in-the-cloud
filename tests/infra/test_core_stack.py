@@ -281,7 +281,14 @@ def test_match_clock_loops_publish_wait_until_final_whistle(template):
 
 
 @pytest.mark.parametrize(
-    "package", ["services.publisher", "services.processor", "services.catchup"]
+    "package",
+    [
+        "services.publisher",
+        "services.processor",
+        "services.catchup",
+        "services.loadgen",
+        "services.commentary",
+    ],
 )
 def test_function_package_contains_only_services(package):
     context = {"budgetEmail": "test@example.com", "aws:cdk:enable-asset-metadata": True}
@@ -383,7 +390,7 @@ def test_processor_cannot_scan_or_delete(template):
     assert "kinesis:PutRecords" not in actions
 
 
-def test_goal_rule_sends_match_goals_to_logs_and_email(template):
+def test_goal_rule_sends_match_goals_to_logs_email_and_commentary(template):
     rule = next(
         r
         for r in template.find_resources("AWS::Events::Rule").values()
@@ -392,8 +399,10 @@ def test_goal_rule_sends_match_goals_to_logs_and_email(template):
     props = rule["Properties"]
     assert props["EventPattern"] == {"source": ["matchday.processor"], "detail-type": ["MatchGoal"]}
     targets = props["Targets"]
-    assert len(targets) == 2
+    assert len(targets) == 3
     assert ":log-group:" in json.dumps(targets[0]["Arn"])
+    assert "Commentary" in json.dumps(targets[2]["Arn"])
+    assert targets[2]["RetryPolicy"] == {"MaximumEventAgeInSeconds": 600, "MaximumRetryAttempts": 2}
     assert "Goal!" in targets[1]["InputTransformer"]["InputTemplate"]
     assert "xgText" in json.dumps(targets[1]["InputTransformer"])
     template.has_resource_properties(
@@ -564,5 +573,106 @@ def test_catchup_url_needs_a_signed_request_and_is_published_in_ssm(template):
     template.has_resource_properties(
         "AWS::SSM::Parameter", {"Name": "/matchday/catchup-url-domain"}
     )
-    # No public invoke permission: only FanStack's distribution gets one.
-    template.resource_count_is("AWS::Lambda::Permission", 1)  # the watchdog schedule
+    # No public invoke permission: only FanStack's distribution gets one. The two here are
+    # EventBridge invoking the watchdog (schedule) and the commentary (MatchGoal rule).
+    permissions = template.find_resources("AWS::Lambda::Permission").values()
+    assert sorted(p["Properties"]["Principal"] for p in permissions) == [
+        "events.amazonaws.com",
+        "events.amazonaws.com",
+    ]
+
+
+# --- Phase 6: load generator and goal commentary (both free while idle) ---
+
+
+def _function(template, name: str) -> dict:
+    return next(
+        r["Properties"]
+        for r in template.find_resources("AWS::Lambda::Function").values()
+        if r["Properties"].get("FunctionName") == name
+    )
+
+
+def test_loadgen_settings(template):
+    props = _function(template, "matchday-loadgen")
+    assert props["Handler"] == "services.loadgen.handler.lambda_handler"
+    assert props["MemorySize"] == 1024
+    assert props["Timeout"] == 120
+    assert props["Architectures"] == ["arm64"]
+    assert props["Environment"]["Variables"]["STREAM_NAME"] == "matchday-events"
+
+
+def test_loadgen_only_writes_the_named_stream(template):
+    statements = _function_statements(template, "matchday-loadgen")
+    actions = sorted(
+        a
+        for s in statements
+        for a in (s["Action"] if isinstance(s["Action"], list) else [s["Action"]])
+    )
+    assert actions == ["kinesis:PutRecords"]
+    resource = _statement_with(template, "matchday-loadgen", "kinesis:PutRecords")["Resource"]
+    assert "stream/matchday-events" in json.dumps(resource)
+
+
+def test_commentary_settings_and_own_layer(template):
+    props = _function(template, "matchday-commentary")
+    assert props["Handler"] == "services.commentary.handler.lambda_handler"
+    assert props["Timeout"] == 30
+    variables = props["Environment"]["Variables"]
+    assert variables["COMMENTARY_MODEL"] == "anthropic.claude-haiku-5-5"
+    assert set(variables) >= {"TABLE_NAME", "EVENTS_HTTP_DOMAIN"}
+    # Only its own layer (SDK + pinned Powertools), never the managed Powertools layer too.
+    assert len(props["Layers"]) == 1
+    assert "Ref" in props["Layers"][0]
+    template.has_resource_properties(
+        "AWS::Lambda::LayerVersion",
+        {"CompatibleRuntimes": ["python3.13"], "CompatibleArchitectures": ["arm64"]},
+    )
+
+
+def test_commentary_may_call_only_the_one_model(template):
+    statement = _statement_with(template, "matchday-commentary", "bedrock-mantle:CreateInference")
+    assert statement["Action"] == "bedrock-mantle:CreateInference"
+    assert statement["Condition"] == {
+        "StringEquals": {"bedrock-mantle:Model": "anthropic.claude-haiku-5-5"}
+    }
+    assert ":bedrock-mantle:" in json.dumps(statement["Resource"])
+
+
+def test_commentary_reads_and_updates_items_and_publishes_to_the_namespace(template):
+    statements = _function_statements(template, "matchday-commentary")
+    actions = sorted(
+        a
+        for s in statements
+        for a in (s["Action"] if isinstance(s["Action"], list) else [s["Action"]])
+    )
+    assert actions == [
+        "appsync:EventPublish",
+        "bedrock-mantle:CreateInference",
+        "dynamodb:GetItem",
+        "dynamodb:UpdateItem",
+    ]
+    publish = _statement_with(template, "matchday-commentary", "appsync:EventPublish")
+    assert "channelNamespace/matches" in json.dumps(publish["Resource"])
+
+
+def test_commentary_model_comes_from_context():
+    context = {"budgetEmail": "test@example.com", "commentaryModel": "anthropic.claude-haiku-4-5"}
+    app = build_app(cdk.App(context=context))
+    template = Template.from_stack(app.node.find_child("CoreStack"))
+    props = _function(template, "matchday-commentary")
+    assert props["Environment"]["Variables"]["COMMENTARY_MODEL"] == "anthropic.claude-haiku-4-5"
+
+
+def test_missing_commentary_layer_says_how_to_build_it(tmp_path):
+    context = {"budgetEmail": "test@example.com", "commentaryLayerDir": str(tmp_path / "none")}
+    with pytest.raises(FileNotFoundError, match="make layers"):
+        build_app(cdk.App(context=context))
+
+
+def test_no_wildcard_actions_in_any_policy(template):
+    for policy in template.find_resources("AWS::IAM::Policy").values():
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]:
+            actions = statement["Action"]
+            for action in actions if isinstance(actions, list) else [actions]:
+                assert "*" not in action, action

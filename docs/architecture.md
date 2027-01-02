@@ -60,7 +60,7 @@ flowchart LR
 
 ![Matchday in the Cloud architecture](diagrams/architecture-matchday.png)
 
-Everything shown is built and tested (Phases 0–5). The orange box is **MatchdayStack**, deployed for a
+Everything shown is built and tested (Phases 0–6). The orange box is **MatchdayStack**, deployed for a
 replay session and destroyed afterwards. It holds the only part billed per hour, the Kinesis shard,
 plus the two consumers bound to the stream: the event source mapping of the processor and the Firehose
 archive. **FanStack** holds the public page: a private S3 bucket behind CloudFront on the flat-rate Free
@@ -68,6 +68,11 @@ plan, with the WAF web ACL the plan attaches. Everything else is **CoreStack**. 
 idle ([ADR 0001](adr/0001-two-stacks-and-cost-guardrails.md),
 [ADR 0003](adr/0003-match-clock-and-stream.md),
 [ADR 0004](adr/0004-processing-and-match-state.md), [ADR 0006](adr/0006-fan-page.md)).
+Phase 6 adds a load generator and a goal commentary Lambda (Claude Haiku on Bedrock) to CoreStack, and
+**LoadTestStack**, a second orange box: one Fargate task that reads the stream with in-memory state,
+deployed only for a load-test session ([ADR 0007](adr/0007-load-test-and-fargate.md),
+[ADR 0008](adr/0008-goal-commentary-bedrock.md)). Where this design stops and what would move to Flink or
+containers: [serverless-vs-production.md](serverless-vs-production.md).
 
 ```mermaid
 flowchart LR
@@ -101,6 +106,14 @@ flowchart LR
     cdn["CloudFront + WAF<br/>2 s cache on /api"]
     site[("S3 site bucket")]
   end
+  subgraph core4["CoreStack: Phase 6"]
+    lg["Load generator Lambda<br/>tracking frames"]
+    com["Commentary Lambda"]
+    br["Bedrock<br/>Claude Haiku 5.5"]
+  end
+  subgraph lt["LoadTestStack: ~$0.016 per hour"]
+    fg["Fargate consumer<br/>state in memory, no NAT"]
+  end
   fans(["Fans in the browser"])
 
   gen -- "upload" --> bucket
@@ -118,13 +131,18 @@ flowchart LR
   appsync -- "WebSocket push" --> fans
   ddb -- "state + key events" --> catch -- "/api/* (OAC)" --> cdn
   site -- "/ (OAC)" --> cdn -- "page, catch-up" --> fans
+  lg -- "put_records" --> kds
+  kds -- "GetRecords loop" --> fg
+  eb -- "MatchGoal" --> com -- "one call per goal" --> br
+  com -- "text once" --> ddb
+  com -- "commentary message" --> appsync
 ```
 
 ## 3. The differences
 
 | Aspect | Real Bundesliga Match Facts | Matchday in the Cloud | Why the difference |
 |---|---|---|---|
-| Input data | Optical tracking (player and ball positions) plus curated events and metadata, live | StatsBomb open event data, replayed; no tracking data | Tracking data is not public. Event data proves the pattern, not the scale |
+| Input data | Optical tracking (player and ball positions) plus curated events and metadata, live | StatsBomb open event data, replayed; synthetic tracking frames for the load test (Phase 6) | Tracking data is not public. Event data proves the pattern, not the scale |
 | Volume | 3.6 million+ events per match | 4,159 events per match | Positions many times per second vs one event every 1.4 s on average |
 | Start of a match | EventBridge Scheduler + Lambda check the fixture list and start ECS tasks | You run `make matchday-up` and `make replay` | No live fixtures; replays are on demand |
 | Ingestion | Fargate container with a WebSocket to the source; API Gateway + Lambda for metadata | Step Functions match clock calls a Lambda publisher once per match minute | The source is a file, so a clock has to create the "live" rhythm |
@@ -136,7 +154,7 @@ flowchart LR
 | Results out | Back to the DFL data source, then broadcasters, app, website | AppSync Events WebSocket to a static fan page on CloudFront, catch-up endpoint for late joiners | Results go straight to the fans, no distribution partner |
 | Storage | S3 archive, DynamoDB tables, Aurora Serverless for BI | Firehose to an S3 archive, Glue table with partition projection, Athena; DynamoDB match state | Athena queries the archive in place; no database to run |
 | Observability | Datadog logs and tracing | CloudWatch Logs, Powertools metrics, X-Ray traces | Built into AWS, free at this scale |
-| Cost model | Optimised for match days (the article cites a 99.9% saving from Fargate vs fixed servers) | Under $5 a month idle; about $0.02 per replay session | The hourly part exists only during a session |
+| Cost model | Optimised for match days (the article cites a 99.9% saving from Fargate vs fixed servers) | Under $5 a month idle; about 2–4 cents per replay session ([costs.md](costs.md)) | The hourly part exists only during a session |
 
 The short version: the real system is **container-centric and stateful** around a Kafka bus, because
 it processes millions of positions per match with ML models. This project is **function-centric and

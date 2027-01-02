@@ -28,3 +28,11 @@ CATCHUP_URL_DOMAIN_PARAM = "/matchday/catchup-url-domain"
 FAN_SITE_BUCKET_PARAM = "/matchday/fan-site-bucket-name"
 FAN_DISTRIBUTION_ID_PARAM = "/matchday/fan-distribution-id"
 FAN_DOMAIN_PARAM = "/matchday/fan-domain"
+
+# Phase 6: limits, costs and lessons. The load generator and the goal commentary live in CoreStack
+# (free while idle); LoadTestStack (the Fargate consumer) is deployed only for the load test.
+LOADTEST_STACK_NAME = "LoadTestStack"
+LOADGEN_FUNCTION_NAME = "matchday-loadgen"
+COMMENTARY_FUNCTION_NAME = "matchday-commentary"
+FARGATE_CLUSTER_NAME = "matchday-loadtest"
+FARGATE_SERVICE_NAME = "matchday-fargate-consumer"

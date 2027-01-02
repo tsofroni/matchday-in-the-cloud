@@ -13,6 +13,10 @@ The event source mapping (MatchdayStack) delivers up to 100 records, or whatever
    state.py. A goal that was stored, or stored earlier but never announced, becomes a MatchGoal
    event on the default EventBridge bus.
 
+Tracking frames (synthetic positional data, Phase 6 load test) are only counted and timed: no
+match header, no enrichment, no DynamoDB, no live message. The Lambda consumer then measures pure
+stream throughput (ADR 0007).
+
 After the batch, once per match: the match clock moves to the highest seq seen, and one live
 message (the new state plus the batch's key events) goes to the AppSync Events channel
 /matches/{matchId} for the fan page, see live.py. A failed live message does not fail the batch:
@@ -45,6 +49,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from services.common.envelope import Envelope
 from services.common.key_events import is_key_event
 from services.common.live_event import channel_for, live_event, live_state
+from services.common.tracking import is_tracking
 from services.common.xg import XgModel, load_default_model
 from services.processor.enrich import enrich, iso, lag_ms, utc_now
 from services.processor.live import LivePublisher
@@ -71,6 +76,8 @@ class BatchStats:
     live_published: int = 0
     live_failed: int = 0
     max_publish_lag_ms: float | None = None
+    tracking_frames: int = 0
+    max_tracking_lag_ms: float | None = None
     # matchId -> (seq, matchClock, period) of the furthest event in this batch
     clocks: dict[str, tuple[int, str, int]] = field(default_factory=dict)
     # matchId -> key events of this batch (new or duplicate) and the earliest emittedAt
@@ -108,6 +115,9 @@ class Processor:
         return self._headers[match_id]
 
     def handle_envelope(self, envelope: Envelope) -> None:
+        if is_tracking(envelope):
+            self.handle_frame(envelope)
+            return
         header = self.header(envelope.match_id)
         enriched = enrich(envelope, header, self.now(), self.xg_model)
         stats = self.stats
@@ -134,6 +144,14 @@ class Processor:
             or not self.store.goal_published(envelope.match_id, envelope.seq, envelope.event_id)
         ):
             self.publish_goal(enriched, header)
+
+    def handle_frame(self, envelope: Envelope) -> None:
+        """A tracking frame: count it and measure its lag, nothing else."""
+        stats = self.stats
+        stats.tracking_frames += 1
+        lag = lag_ms(envelope.emitted_at, self.now())
+        if lag is not None:
+            stats.max_tracking_lag_ms = max(stats.max_tracking_lag_ms or 0.0, lag)
 
     def publish_goal(self, enriched: dict[str, Any], header: dict[str, Any]) -> None:
         match_id, seq = enriched["matchId"], enriched["seq"]
@@ -257,6 +275,14 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
         metrics.add_metric(
             name="EmitToProcessMs", unit=MetricUnit.Milliseconds, value=stats.max_lag_ms
         )
+    if stats.tracking_frames:
+        metrics.add_metric(
+            name="TrackingFrames", unit=MetricUnit.Count, value=stats.tracking_frames
+        )
+    if stats.max_tracking_lag_ms is not None:
+        metrics.add_metric(
+            name="TrackingLagMs", unit=MetricUnit.Milliseconds, value=stats.max_tracking_lag_ms
+        )
     if _processor.live.enabled:
         metrics.add_metric(name="LivePublished", unit=MetricUnit.Count, value=stats.live_published)
         metrics.add_metric(name="PublishFailed", unit=MetricUnit.Count, value=stats.live_failed)
@@ -276,6 +302,8 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
             "livePublished": stats.live_published,
             "liveFailed": stats.live_failed,
             "maxPublishLagMs": stats.max_publish_lag_ms,
+            "trackingFrames": stats.tracking_frames,
+            "maxTrackingLagMs": stats.max_tracking_lag_ms,
         },
     )
     return response

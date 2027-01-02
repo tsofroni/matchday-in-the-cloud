@@ -136,3 +136,34 @@ def test_archive_role_writes_only_archive_prefixes(template):
 
 def test_archive_logs_keep_7_days(template):
     template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
+
+
+# --- Phase 6: optional mapping settings ---
+
+
+def _mapping(context: dict) -> dict:
+    app = build_app(cdk.App(context={"budgetEmail": "test@example.com", **context}))
+    template = Template.from_stack(app.node.find_child("MatchdayStack"))
+    return next(iter(template.find_resources("AWS::Lambda::EventSourceMapping").values()))[
+        "Properties"
+    ]
+
+
+def test_mapping_is_enabled_by_default(template):
+    props = next(iter(template.find_resources("AWS::Lambda::EventSourceMapping").values()))
+    assert props["Properties"]["Enabled"] is True
+
+
+def test_processor_can_be_paused_for_the_fargate_run():
+    assert _mapping({"processorEnabled": "off"})["Enabled"] is False
+
+
+def test_batch_size_and_window_come_from_context():
+    props = _mapping({"processorBatchSize": "1000", "processorBatchWindow": "0"})
+    assert props["BatchSize"] == 1000
+    assert props["MaximumBatchingWindowInSeconds"] == 0
+
+
+def test_batch_size_out_of_range_is_refused():
+    with pytest.raises(ValueError, match="batch_size"):
+        _mapping({"processorBatchSize": "20000"})

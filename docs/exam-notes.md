@@ -202,3 +202,48 @@ on every deploy). A leaks publish rights to anyone who opens the developer tools
 IAM credentials in the page. AppSync Events has no "no authorization" mode (D), and Cognito user pools
 mean a sign-in, which a public page doesn't want.
 </details>
+
+## Phase 6 – Limits, costs and lessons (2027-01-02)
+
+**Q1. A Kinesis data stream with one provisioned shard receives 800 records per second of about 600
+bytes each. Two applications read it with the standard `GetRecords` API, and a third team wants to add
+its own consumer. Soon all consumers report `ReadProvisionedThroughputExceededException`, while
+writes succeed. What is the most likely cause, and the fix with the least change?**
+
+- A. The 1 MB/s write limit is exceeded; add a second shard
+- B. Consumers share the shard's 5 `GetRecords` calls per second and 2 MB/s; register the consumers
+  for enhanced fan-out
+- C. The records are too large; compress them before `PutRecord`
+- D. The stream's retention is too short; increase it to 7 days
+
+<details><summary>Answer</summary>
+
+**B.** 800 records/s × 600 bytes is 480 KB/s: inside both write limits (1,000 records/s, 1 MB/s),
+which is why writes succeed. Reads are limited per shard to 5 `GetRecords` calls a second and 2 MB/s,
+**shared by every standard consumer**. Each consumer polls about once a second, so the third one
+pushes the shard over 5 calls. Enhanced fan-out gives each registered consumer its own 2 MB/s over a
+push connection (`SubscribeToShard`), at an hourly price per consumer-shard. A second shard (A) would
+also help, but only by splitting the calls, and it bills all the time. C and D don't touch read limits.
+</details>
+
+**Q2. A team processes 25 position updates per second per player from a Kinesis stream and needs each
+player's running distance and speed over the last 10 seconds, with results in under a second. The
+current Lambda consumer stores the last position per player in DynamoDB and is falling behind. Which
+change fits best?**
+
+- A. Raise the Lambda memory to 10 GB and the batch size to 10,000
+- B. Replace DynamoDB with S3 for the per-player state
+- C. Move the processing to Amazon Managed Service for Apache Flink (or a long-running consumer on
+  ECS/Fargate) that keeps the per-player state in memory with checkpoints
+- D. Put an SQS queue between Kinesis and Lambda
+
+<details><summary>Answer</summary>
+
+**C.** The workload is stateful and high-frequency: every record needs the previous state of its
+player, and windows over time. Lambda keeps nothing between invocations, so each batch pays a database
+round trip for state, and on one shard only one batch runs at a time (parallelization factor up to 10,
+and concurrency quotas apply). Flink keeps keyed state in memory, checkpoints it, and has windows built
+in; a Fargate consumer can do the same for simple logic. Bigger batches (A) raise latency and keep the
+state problem. S3 (B) is slower than DynamoDB for this. SQS (D) loses the per-shard ordering the
+distance calculation needs.
+</details>

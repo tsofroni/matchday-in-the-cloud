@@ -11,6 +11,10 @@ Everything in CoreStack is found by its fixed name (infra/stacks/names.py) or, f
 bucket, by an SSM parameter, so there is no cross-stack reference and this stack can be destroyed
 at any time. Run `make matchday-down` after every session; the CoreStack watchdog emails you if
 this stack lives longer than 6 hours.
+
+Phase 6 adds three optional settings for the event source mapping, all defaulting to the Phase 3
+values: processor_enabled (pause the Lambda consumer while the Fargate consumer runs the load
+test), batch_size and batch_window_seconds (ADR 0007).
 """
 
 from aws_cdk import ArnFormat, Aws, CfnOutput, Duration, RemovalPolicy, Stack
@@ -35,9 +39,11 @@ from infra.stacks.names import STREAM_NAME as STREAM_NAME
 
 STACK_NAME = MATCHDAY_STACK_NAME
 
-# Event source mapping (Phase 3 requirements).
+# Event source mapping (Phase 3 requirements); Phase 6 can override them per deploy.
 BATCH_SIZE = 100
 BATCH_WINDOW_SECONDS = 1
+MAX_BATCH_SIZE = 10_000  # Kinesis event source mapping limit
+MAX_BATCH_WINDOW_SECONDS = 300
 MAX_RETRIES = 3
 
 # Firehose: flush every 60 s or 5 MB, whichever comes first.
@@ -46,8 +52,27 @@ ARCHIVE_BUFFER_MB = 5
 
 
 class MatchdayStack(Stack):
-    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        *,
+        processor_enabled: bool = True,
+        batch_size: int = BATCH_SIZE,
+        batch_window_seconds: int = BATCH_WINDOW_SECONDS,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        if not 1 <= batch_size <= MAX_BATCH_SIZE:
+            raise ValueError(f"batch_size must be 1-{MAX_BATCH_SIZE}, got {batch_size}")
+        if not 0 <= batch_window_seconds <= MAX_BATCH_WINDOW_SECONDS:
+            raise ValueError(
+                f"batch_window_seconds must be 0-{MAX_BATCH_WINDOW_SECONDS}, "
+                f"got {batch_window_seconds}"
+            )
+        self._processor_enabled = processor_enabled
+        self._batch_size = batch_size
+        self._batch_window = batch_window_seconds
 
         stream = kinesis.Stream(
             self,
@@ -79,8 +104,9 @@ class MatchdayStack(Stack):
             # A fresh stream per session: read it from the start, so nothing is missed if the
             # replay starts before the mapping is enabled.
             starting_position="TRIM_HORIZON",
-            batch_size=BATCH_SIZE,
-            maximum_batching_window_in_seconds=BATCH_WINDOW_SECONDS,
+            enabled=self._processor_enabled,
+            batch_size=self._batch_size,
+            maximum_batching_window_in_seconds=self._batch_window,
             # One batch per shard at a time keeps the order of a match.
             parallelization_factor=1,
             function_response_types=["ReportBatchItemFailures"],

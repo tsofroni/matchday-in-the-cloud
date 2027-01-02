@@ -392,3 +392,57 @@ def test_live_metrics_are_emitted(aws, monkeypatch, capsys):
     assert values["LivePublished"] == [1.0]
     assert values["PublishFailed"] == [0.0]
     assert values["EmitToPublishMs"] == [800.0]
+
+
+# --- Phase 6: tracking frames are counted and timed, nothing else ---
+
+
+def tracking_frames(count: int, match_id: str = "load-01") -> list[Envelope]:
+    from services.common.tracking import TrackingMatch
+
+    match = TrackingMatch(match_id, seed=3)
+    return stamped([match.next_frame() for _ in range(count)])
+
+
+def test_tracking_frames_need_no_header_and_write_nothing(aws, events):
+    s3, dynamodb = aws
+    live = FakeLive()
+    processor = Processor(
+        store=MatchStateStore(dynamodb, TABLE),
+        s3=s3,  # has no matches/load-01.json: the frames must not ask for it
+        events=events,
+        bucket=BUCKET,
+        now=lambda: NOW,
+        live=live,
+    )
+    response = processor.process(batch([envelope_bytes(f) for f in tracking_frames(50)]), None)
+    assert response == {"batchItemFailures": []}
+    assert processor.stats.tracking_frames == 50
+    assert processor.stats.max_tracking_lag_ms == 800.0
+    assert dynamodb.scan(TableName=TABLE)["Items"] == []
+    assert live.messages == []
+    assert events.entries == []
+
+
+def test_a_mixed_batch_still_applies_the_key_events(processor):
+    goal = next(e for e in fixture_envelopes() if e.details.get("outcome") == "Goal")
+    payloads = [envelope_bytes(f) for f in tracking_frames(5)] + [envelope_bytes(goal)]
+    response = processor.process(batch(payloads), FakeContext())
+    assert response == {"batchItemFailures": []}
+    assert processor.stats.tracking_frames == 5
+    assert processor.stats.processed == 1
+    assert processor.stats.goals_published == 1
+
+
+def test_tracking_metrics_are_emitted(aws, monkeypatch, capsys):
+    monkeypatch.setenv("TABLE_NAME", TABLE)
+    monkeypatch.setenv("MATCH_BUCKET", BUCKET)
+    monkeypatch.setattr(handler, "_processor", None)
+    built = handler.build_processor()
+    built.now = lambda: NOW
+    monkeypatch.setattr(handler, "build_processor", lambda: built)
+    handler.lambda_handler(batch([envelope_bytes(f) for f in tracking_frames(3)]), FakeContext())
+    values = emitted_metrics(capsys.readouterr().out)
+    assert values["TrackingFrames"] == [3.0]
+    assert values["TrackingLagMs"] == [800.0]
+    assert "EmitToProcessMs" not in values  # the replay metric stays clean

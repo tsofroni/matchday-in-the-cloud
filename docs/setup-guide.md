@@ -25,6 +25,9 @@ Phase 3, the two consumers bound to it. Deploy it only for a replay session, as 
 [Phase 4](#phase-4--my-own-xg-model) adds xG to the processor and nothing new that bills.
 [Phase 5](#phase-5--the-live-fan-page) adds the public fan page: a third stack, FanStack, on CloudFront's
 flat-rate Free plan ($0), and nothing new that bills per hour.
+[Phase 6](#phase-6--limits-costs-and-lessons) adds the load test and goal commentary to CoreStack (free
+while idle) and a fourth stack, LoadTestStack, with a small Fargate task billed per hour: deploy it only
+for the Fargate test and destroy it in the same session.
 
 ---
 
@@ -997,7 +1000,11 @@ allowance for a page like this). Subscribe in the same session as Part A, step 4
       to turn off first, note them for the troubleshooting table and tell me. FanStack was built to
       avoid the ones known to block the plan: no OAI, no custom cache or response-header policies.
    3. In the plan's **security** settings, keep the recommended protections and turn on **rate
-      limiting** (IP-based). The default threshold is fine for a fan page.
+      limiting** (IP-based). The default threshold is fine for a fan page. The console turns both on
+      in **Monitor mode**, where they only count requests. Switch **rate limiting to block** (the
+      distribution's **Security** tab, *Enable/Disable protections*; or in **WAF & Shield → Web ACLs
+      → Global (CloudFront)**, the rate-based rule's action from *Count* to *Block*). Keep the core
+      protections in monitor mode for a day and check the sampled requests before you block them too.
    4. Open **WAF & Shield → Web ACLs**, switch the region to **Global (CloudFront)**, open the web ACL
       the plan created, and copy its **ARN**.
 
@@ -1127,6 +1134,304 @@ Part A is done. Nothing billed by the hour is running; the page is public and co
 
 ---
 
+## Phase 6 — Limits, costs and lessons
+
+Phase 6 answers three questions: at what event rate does the 1-shard design break, what does one
+replayed match cost in cents, and which parts would move to containers or Flink. Design choices are in
+[ADR 0007](adr/0007-load-test-and-fargate.md) (load test and Fargate) and
+[ADR 0008](adr/0008-goal-commentary-bedrock.md) (goal commentary). Method and result tables:
+[load-test.md](load-test.md), [costs.md](costs.md), [serverless-vs-production.md](serverless-vs-production.md).
+
+What is new:
+
+- **In CoreStack (free while idle):** the load generator Lambda `matchday-loadgen`, and the goal
+  commentary Lambda `matchday-commentary` (a third target on the MatchGoal rule), with its own layer
+  that carries the Anthropic SDK. `make core-up` builds the layer first (pip, no Docker; the first time
+  takes a minute or two, later runs skip it).
+- **A fourth stack, LoadTestStack (billed per hour, deploy only for Part D):** a VPC with one public
+  subnet and no NAT gateway, an ECS cluster and one small Fargate task that reads the stream.
+- **New mapping settings for MatchdayStack:** `PROCESSOR=off` pauses the Lambda consumer,
+  `BATCH_SIZE` and `BATCH_WINDOW` change its batching. Without them, `make matchday-up` deploys exactly
+  what Phase 5 deployed.
+- **New commands:** `make commentary-check`, `make cost`, `make load-test`, `make load-report`,
+  `make loadtest-up`, `make loadtest-down`, and `make tracking` (local preview).
+
+### What gets billed, and what does not
+
+| Part | Where | Billed when | Cost for this project |
+|---|---|---|---|
+| Lambdas `matchday-loadgen` and `matchday-commentary`, the layer | CoreStack | per invocation | $0 while idle; a load test ~$0.006, commentary < $0.001 per match |
+| Bedrock, Claude Haiku 5.5 | — | per token | 3 goals: < $0.001 per replay |
+| Cost Explorer API | — | **$0.01 per call** | `make cost` makes 2 calls: $0.02 |
+| **Kinesis stream `matchday-events`** | **MatchdayStack** | **every hour it exists** | **$0.018 per hour**, as before; the load test adds ~$0.004 in PUT units and ~$0.004 of Firehose |
+| **Fargate task + its public IPv4 address** | **LoadTestStack** | **every hour the task runs** | **~$0.016 per hour** (0.25 vCPU and 0.5 GB arm64, plus $0.005 for the IPv4 address) |
+| VPC, subnet, internet gateway, ECS cluster, log group | LoadTestStack | never (no NAT gateway, no endpoints) | $0 |
+
+Prices: AWS Price List for eu-central-1, read on 2 January 2027; Bedrock from the Bedrock pricing page
+(check it, see [costs.md](costs.md)). The $5 budget alert stays on.
+
+| Part | What you do | Billed? | Time |
+|---|---|---|---|
+| **A** (today) | Update CoreStack, enable Bedrock model access, test the commentary, get the 1 January cost | $0.02 (Cost Explorer) | ~20 min |
+| **B** (a day with **no other session**) | One clean replay with AI commentary on the page, **tear down**; the next day `make cost` for that day | ~$0.03, plus $0.02 the next day | ~30 min |
+| **C + D** (another day, one session) | Lambda load test, then the Fargate load test, **tear down both stacks** | ~$0.05 | ~45 min |
+| **E** (optional, in the C + D session) | Replay with `BATCH_WINDOW=0`: is it under a second? | in the same hour | ~15 min |
+
+Keep Part B on a day of its own: Cost Explorer works per day, so any other session that day would be
+counted as part of "one match".
+
+---
+
+### Part A — Deploy the free part and test the commentary
+
+1. **Get the Phase 6 code** after the pull request is merged: `git switch main`, `git pull`, activate
+   the venv, `make install`, `make test`.
+
+2. **Preview the tracking data** (no AWS):
+
+   ```powershell
+   make tracking
+   ```
+
+   It prints the first frames of a synthetic match: the ball's position, 11 players per team, about
+   570 bytes per frame.
+
+3. **Enable Bedrock model access** (console, once):
+   1. Open **Amazon Bedrock** in **eu-central-1 (Frankfurt)** and go to **Model access** (or
+      **Model catalog**).
+   2. Find **Anthropic → Claude Haiku 5.5** and request access. Anthropic models ask for a short
+      use-case form the first time: describe it as *a hobby project that writes one sentence of
+      football commentary per goal from match data*.
+   3. Wait until the status says **Access granted** (usually a minute).
+
+   Without access, nothing breaks: the page shows goals without commentary, and the function counts
+   `CommentaryFailed`.
+
+4. **Sign in, review the diff and deploy CoreStack:**
+
+   ```powershell
+   aws login --profile matchday
+   $env:AWS_PROFILE = "matchday"
+   make diff BUDGET_EMAIL=you@example.com
+   make core-up BUDGET_EMAIL=you@example.com
+   ```
+
+   Expected diff in CoreStack: **new** functions `matchday-loadgen` and `matchday-commentary` with their
+   roles and log groups, a **layer version** (the commentary layer), one more **target** on the
+   MatchGoal rule and a Lambda permission for `events.amazonaws.com`. The commentary role has
+   `bedrock-mantle:CreateInference` with a condition on the model. LoadTestStack shows as new:
+   **deploy only CoreStack in this step.**
+
+5. **Test the commentary** against the last goal stored from Phase 5 (free, one model call):
+
+   ```powershell
+   make commentary-check MATCH=3895232
+   ```
+
+   Expected: `AI commentary: …` with one factual sentence about Jeremie Frimpong's goal in minute 94.
+   If it says *already has a commentary*, it worked before: the text is written once per goal. If it
+   says *no stored goal*, the state was reset: it will be tested in Part B instead.
+   📸 Screenshot the output.
+
+6. **Get the cost of 1 January** (Phases 3, 4 and 5; $0.02):
+
+   ```powershell
+   make cost DAY=2027-01-01
+   ```
+
+   It prints costs by service for the `project=matchday` tag and for the whole account, credits and
+   refunds excluded. Send me the two totals; they go into [costs.md](costs.md).
+
+7. **Switch the WAF rate limit to block** (if you haven't yet, see Phase 5 Part A, step 5.3): the Phase 5
+   screenshot shows *Rate limiting: Enabled, Monitor mode*. In monitor mode the rule only counts.
+
+---
+
+### Part B — One clean replay, then its cost (billed, about 30 minutes, tear down at the end)
+
+Do this on a day with **no other Matchday session**.
+
+1. **Start of the session:** `git pull`, activate the venv, `aws login --profile matchday`,
+   `$env:AWS_PROFILE = "matchday"`.
+
+2. **Reset the stored match** (free), so the replay stores and comments every goal again:
+
+   ```powershell
+   make reset-state MATCH=3895232
+   ```
+
+3. **Deploy MatchdayStack. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+4. **Open the page** (`make fan-url MATCH=3895232`) and **start the replay at 10x**:
+
+   ```powershell
+   make replay MATCH=3895232
+   ```
+
+   A second or two after each goal, a line labelled **AI commentary** appears under it.
+   📸 Screenshot the feed with all three goals and their commentary at full time.
+
+5. **Tear down. ⏱ Billing stops here.**
+
+   ```powershell
+   make matchday-down BUDGET_EMAIL=you@example.com
+   aws kinesis list-streams --region eu-central-1
+   ```
+
+   The list must be empty. Note the date (UTC).
+
+6. **The next day or later** (Cost Explorer needs up to 24 hours), get that day's cost:
+
+   ```powershell
+   make cost DAY=<the date of step 5, YYYY-MM-DD>
+   ```
+
+   ✅ Done-when check 2: send me the two totals; the project-tag total is "what one replayed match costs".
+   📸 Screenshot the output.
+
+---
+
+### Part C — Lambda load test (billed, about 20 minutes)
+
+1. **Start of the session** as in Part B, step 1. Check that no other stack is up:
+   `aws cloudformation list-stacks --region eu-central-1 --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE`
+   lists CoreStack and FanStack only.
+
+2. **Deploy MatchdayStack. ⏱ Billing starts here (~$0.018 per hour).**
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com
+   ```
+
+3. **Run the load test** (7 steps of 60 s, 20 s apart, about 10 minutes):
+
+   ```powershell
+   make load-test
+   ```
+
+   Each line is one step: offered vs accepted records per second, throttled records, put latency. From
+   about 40 matches on, expect **throttled** to go above 0. Leave the window open; copy the table.
+
+4. **Two minutes after the last step**, read the per-minute view:
+
+   ```powershell
+   make load-report LOAD_MINUTES=15
+   ```
+
+   Columns: records in, write and read throttling, the processor's iterator age (`λ age s`), its frames
+   per second (`λ fr/s`). A consumer that can't keep up shows a growing `λ age s`.
+   ✅ Done-when check 1 (Lambda half): send me both tables. 📸 Optional: **Kinesis → `matchday-events` →
+   Monitoring**, *Incoming data (Count)* and *Write throughput exceeded*.
+
+5. **Optional second run** if the Lambda fell behind before the shard throttled: redeploy with bigger
+   batches and run the test again.
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com BATCH_SIZE=1000
+   make load-test
+   ```
+
+   Wait 2 minutes after it ends, then run `make load-report LOAD_MINUTES=15` again.
+
+Go straight on to Part D; the stream stays up.
+
+---
+
+### Part D — Fargate load test (billed, about 20 minutes, tear down both stacks at the end)
+
+1. **Pause the Lambda consumer** (the stream stays; the mapping is disabled):
+
+   ```powershell
+   make matchday-up BUDGET_EMAIL=you@example.com PROCESSOR=off
+   ```
+
+   The diff shows only the event source mapping changing to `Enabled: false`.
+
+2. **Deploy LoadTestStack. ⏱ Fargate billing starts here (~$0.016 per hour).**
+
+   ```powershell
+   make loadtest-up BUDGET_EMAIL=you@example.com
+   ```
+
+   About 3 minutes. Then check **ECS → Clusters → `matchday-loadtest` → Services →
+   `matchday-fargate-consumer`**: one task **Running**. Its log (**Logs** tab, or CloudWatch log group
+   `/ecs/matchday-fargate-consumer`) prints a line every 10 s.
+
+3. **Run the same load test again**, then the report:
+
+   ```powershell
+   make load-test
+   make load-report LOAD_MINUTES=15
+   ```
+
+   Now watch `F fr/s` (frames the task consumed per second), `F behind s` (how far it trails the
+   newest record) and `F thr` (read throttling). The task's log also shows the top distance covered by
+   a player of `load-01`, the in-memory state a Lambda can't keep.
+   ✅ Done-when check 1 (Fargate half): send me both tables. 📸 Screenshot the task's log lines.
+
+4. **Tear down both stacks. ⏱ Billing stops here.** Fargate first, then the stream:
+
+   ```powershell
+   make loadtest-down BUDGET_EMAIL=you@example.com
+   make matchday-down BUDGET_EMAIL=you@example.com
+   aws kinesis list-streams --region eu-central-1
+   aws ecs list-clusters --region eu-central-1
+   ```
+
+   Both lists must be empty (no `matchday-loadtest` cluster).
+
+   The next time you deploy MatchdayStack, use plain `make matchday-up` again: without `PROCESSOR=off`,
+   the Lambda consumer is enabled.
+
+---
+
+### Part E — Optional: is it under a second? (in the Part C + D session)
+
+Phase 5 measured p95 emitted → published at 2.1 s, mostly the 1 s batch window plus the publisher's
+batching. Before step 4 of Part D, with the stream still up:
+
+```powershell
+make loadtest-down BUDGET_EMAIL=you@example.com
+make reset-state MATCH=3895232
+make matchday-up BUDGET_EMAIL=you@example.com BATCH_WINDOW=0
+make replay MATCH=3895232
+make latency MINUTES=15
+```
+
+Then tear down with `make matchday-down BUDGET_EMAIL=you@example.com`. Send me the latency numbers.
+
+---
+
+#### When to tear down
+
+- **LoadTestStack:** at the end of Part D, always in the same session. The stack watchdog only watches
+  MatchdayStack, so a forgotten Fargate task would run at ~$0.39 a day.
+- **MatchdayStack:** as in every phase, at the end of the session.
+- **CoreStack and FanStack:** stay up; they cost nothing while idle.
+
+#### End of the project
+
+When the series is done and you want a clean account:
+
+1. `make loadtest-down` and `make matchday-down` (if up).
+2. **FanStack:** cancel the CloudFront Free plan first (the distribution's pricing plan). After the
+   current billing cycle ends, empty the site bucket, then
+   `npx aws-cdk@2.1151.0 destroy FanStack -c budgetEmail=you@example.com`.
+3. **CoreStack:** empty the match bucket and the archive bucket (S3 console, *Empty*), then
+   `npx aws-cdk@2.1151.0 destroy CoreStack -c budgetEmail=you@example.com`. The DynamoDB table and log
+   groups go with it.
+4. Optional: the CDK bootstrap stack `CDKToolkit` (a few cents a month): empty its bucket, then delete
+   the stack in the CloudFormation console.
+
+📸 Before closing: the screenshots go to `docs/posts/phase-6/`. Write the numbers in
+`docs/posts/phase-6/notes.md`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -1166,3 +1471,14 @@ Part A is done. Nothing billed by the hour is running; the page is public and co
 | The page says *Reconnecting…* all the time | The API key expired (7 days after the last `make core-up`): run `make core-up` and reload the page |
 | The page never updates during a replay, but `make state` does | Check **CloudWatch → Matchday → `PublishFailed`** and the processor log for `Live message not published`. An `AccessDenied` means the processor's role lacks `appsync:EventPublish`: deploy CoreStack again |
 | The page shows the final score as soon as it opens | The state from an earlier replay is still stored: `make reset-state MATCH=3895232` before the next replay |
+| `make core-up` fails: `... Run \`make layers\` first` or a pip error while building the layer | The commentary layer is built with pip: check the internet connection and run `make layers` on its own to see the error. `python -m infra.build_layers --force` rebuilds it from scratch |
+| `make commentary-check`: `No commentary (failed)`, log shows `AccessDeniedException` or *model access* | Bedrock model access for Claude Haiku 5.5 in eu-central-1 is missing or still pending (Phase 6 Part A, step 3) |
+| `make commentary-check`: `Function not found: matchday-commentary` | CoreStack is older than Phase 6: Part A, step 4 |
+| No *AI commentary* lines on the page, goals are fine | Check **CloudWatch → Matchday → `CommentaryFailed`** and the log group `/aws/lambda/matchday-commentary`. The goal item may already have a commentary from an earlier run: `make reset-state` before the replay |
+| `make load-test` fails: `Stream matchday-events not found` in the step result | MatchdayStack is not deployed (Part C, step 2) |
+| `make load-test` shows `late` above 0 from a low step on | The Lambda couldn't send fast enough, not Kinesis. Note it; the steps above it measure the Lambda, not the shard |
+| `make load-report` shows only `-` | CloudWatch needs 1–2 minutes; try again. Check `LOAD_MINUTES` covers the test |
+| Fargate task stops right after it starts | Check `/ecs/matchday-fargate-consumer`: `ResourceNotFoundException` means the stream is not deployed. Deploy MatchdayStack first, then `make loadtest-up` |
+| Fargate task stays in *Provisioning* or fails with `CannotPullContainerError` | The task needs its public IP to pull the public image: check the service's network configuration has *Public IP: ENABLED* (the stack sets it); redeploy with `make loadtest-up` |
+| The WAF shows *Rate limiting: Enabled, Monitor mode* | Monitor mode only counts. Switch the rate-based rule to block (Phase 5 Part A, step 5.3). The web ACL's ARN doesn't change, so FanStack needs no deploy |
+| `make cost` shows every service at $0.0000 | The day has no usage yet (up to 24 h delay), or the cost allocation tag is not active (Step 9) for the project column |

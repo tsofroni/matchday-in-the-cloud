@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CDK entry point: CoreStack (always on), MatchdayStack (per session), FanStack (fan page)."""
+"""CDK entry point: CoreStack (always on), MatchdayStack (per session), FanStack (fan page),
+LoadTestStack (Phase 6 load test only)."""
 
 import os
 import sys
@@ -13,13 +14,27 @@ import aws_cdk as cdk  # noqa: E402
 
 from infra.stacks.core_stack import CoreStack  # noqa: E402
 from infra.stacks.fan_stack import FanStack  # noqa: E402
-from infra.stacks.matchday_stack import MatchdayStack  # noqa: E402
+from infra.stacks.loadtest_stack import LoadTestStack  # noqa: E402
+from infra.stacks.matchday_stack import (  # noqa: E402
+    BATCH_SIZE,
+    BATCH_WINDOW_SECONDS,
+    MatchdayStack,
+)
 
 REGION = "eu-central-1"
+# Tests point this at a tiny stub, so a synth never copies the real 60 MB layer.
+COMMENTARY_LAYER_ENV = "MATCHDAY_COMMENTARY_LAYER"
+
+
+def _context_flag(app: cdk.App, key: str, default: bool) -> bool:
+    value = app.node.try_get_context(key)
+    if value is None or value == "":
+        return default
+    return str(value).lower() not in ("false", "off", "0", "no")
 
 
 def build_app(app: cdk.App) -> cdk.App:
-    """Add the three stacks and the project tag to the given app."""
+    """Add the four stacks and the project tag to the given app."""
     budget_email = app.node.try_get_context("budgetEmail")
     if not budget_email:
         raise ValueError(
@@ -37,12 +52,27 @@ def build_app(app: cdk.App) -> cdk.App:
         forecast_threshold_usd=float(app.node.try_get_context("budgetForecastUsd") or 5),
         actual_threshold_usd=float(app.node.try_get_context("budgetActualUsd") or 15),
         watchdog_max_age_hours=int(app.node.try_get_context("watchdogMaxAgeHours") or 6),
+        commentary_layer_dir=Path(
+            app.node.try_get_context("commentaryLayerDir")
+            or os.getenv(COMMENTARY_LAYER_ENV)
+            or Path(__file__).resolve().parent.parent / "build" / "layers" / "commentary"
+        ),
+        commentary_model=app.node.try_get_context("commentaryModel")
+        or "anthropic.claude-haiku-5-5",
         description="Matchday in the Cloud: always-on core (budget, stack watchdog).",
     )
     MatchdayStack(
         app,
         "MatchdayStack",
         env=env,
+        # Phase 6 knobs, all optional: make matchday-up PROCESSOR=off BATCH_SIZE=n BATCH_WINDOW=0
+        processor_enabled=_context_flag(app, "processorEnabled", True),
+        batch_size=int(app.node.try_get_context("processorBatchSize") or BATCH_SIZE),
+        batch_window_seconds=int(
+            app.node.try_get_context("processorBatchWindow")
+            if app.node.try_get_context("processorBatchWindow") not in (None, "")
+            else BATCH_WINDOW_SECONDS
+        ),
         description="Matchday in the Cloud: per-session stream and match clock. Destroy after use.",
     )
 
@@ -54,6 +84,13 @@ def build_app(app: cdk.App) -> cdk.App:
         # redeploy keeps the web ACL the plan attached (make fan-up FAN_WEB_ACL=<arn>).
         web_acl_arn=app.node.try_get_context("fanWebAclArn") or None,
         description="Matchday in the Cloud: public fan page (S3 + CloudFront, Free plan).",
+    )
+
+    LoadTestStack(
+        app,
+        "LoadTestStack",
+        env=env,
+        description="Matchday in the Cloud: Fargate consumer for the load test. Destroy after use.",
     )
 
     # Cost allocation tag on every taggable resource, set once for the whole app.

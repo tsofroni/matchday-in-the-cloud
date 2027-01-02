@@ -8,6 +8,8 @@ __pycache__/
 
 # CDK
 cdk.out/
+# Lambda layers built by `make layers` (Phase 6)
+build/
 # cdk.context.json caches lookups and can contain account IDs: keep it local
 cdk.context.json
 
