@@ -14,8 +14,9 @@ A failure anywhere is logged and counted (CommentaryFailed) and never raised: th
 email and the live page do not depend on the model (ADR 0008).
 
 The model is called through the official Anthropic SDK's Bedrock client (bedrock-mantle
-endpoint, SigV4 with the function's role). The SDK comes from a Lambda layer built by
-`make layers`; the Powertools layer provides the rest.
+endpoint, SigV4 with the function's role). The SDK and a pinned Powertools come from the
+function's own Lambda layer, built by `make layers` (the shared Powertools layer is not attached,
+so the two can't disagree on pydantic).
 """
 
 from __future__ import annotations
