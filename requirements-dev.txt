@@ -6,3 +6,5 @@ moto[cloudformation,sns,dynamodb,sqs,events]==5.2.7
 # [crt] lets boto3 read the credentials of `aws login` (the login credential provider).
 boto3[crt]==1.45.2
 aws-lambda-powertools[tracer]==3.42.1
+# The commentary Lambda's SDK (its layer is built from requirements-commentary.txt); here for tests.
+anthropic==2.25.0

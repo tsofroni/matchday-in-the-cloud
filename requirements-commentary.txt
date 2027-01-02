@@ -1,0 +1,6 @@
+# The commentary Lambda's own layer (Phase 6, ADR 0008), built by `make layers` into
+# build/layers/commentary for Linux arm64, Python 3.13. boto3 and botocore are removed after the
+# install: the Lambda runtime has them. Powertools is pinned here instead of using the managed
+# layer, so the two layers never bring two different copies of pydantic.
+anthropic[bedrock]==2.25.0
+aws-lambda-powertools==3.42.1
