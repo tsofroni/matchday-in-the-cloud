@@ -1,8 +1,10 @@
-"""Matchday in the Cloud: the serverless learning model, as built (Phases 0-5).
+"""Matchday in the Cloud: the serverless learning model, as built (Phases 0-6).
 
 The orange cluster is MatchdayStack, the only part billed per hour. FanStack holds the public page
 (CloudFront on the flat-rate Free plan with WAF, and its S3 bucket); every other AWS cluster belongs
-to CoreStack, drawn as several groups so the data flows left to right. Render with `make diagrams`.
+to CoreStack, drawn as several groups so the data flows left to right. The second orange cluster is
+LoadTestStack (Phase 6): one Fargate consumer, deployed only for a load-test session. Render with
+`make diagrams`.
 """
 
 from _common import (
@@ -18,12 +20,13 @@ from _common import (
 )
 from diagrams import Cluster, Diagram, Edge
 from diagrams.aws.analytics import Athena, KinesisDataFirehose, KinesisDataStreams
-from diagrams.aws.compute import Lambda
+from diagrams.aws.compute import Fargate, Lambda
 from diagrams.aws.cost import Budgets
 from diagrams.aws.database import Dynamodb
 from diagrams.aws.general import Users
 from diagrams.aws.integration import SNS, SQS, Appsync, Eventbridge, EventbridgeRule, StepFunctions
 from diagrams.aws.management import Cloudwatch
+from diagrams.aws.ml import Bedrock
 from diagrams.aws.network import CloudFront
 from diagrams.aws.storage import S3
 from diagrams.generic.database import SQL
@@ -32,7 +35,7 @@ from diagrams.programming.language import Python
 TITLE = (
     "Matchday in the Cloud: a serverless learning model (eu-central-1)\n"
     "4,159 events per match from StatsBomb open data, pushed live to a public fan page "
-    "(Phases 0-5)."
+    "(Phases 0-5), load-tested with synthetic tracking data (Phase 6)."
 )
 
 with Diagram(
@@ -84,6 +87,17 @@ with Diagram(
             cdn = CloudFront("CloudFront + WAF\nrate limit, 2 s cache on /api")
             site = S3("Site bucket\nweb/ (OAC)")
 
+        with Cluster("CoreStack: Phase 6 (no hourly cost)", graph_attr=SUB_CLUSTER):
+            loadgen = Lambda("Load generator\nN matches x 25 frames/s\nthrottles counted")
+            commentary = Lambda("Goal commentary\none sentence, written once")
+            bedrock = Bedrock("Bedrock\nClaude Haiku 5.5")
+
+        with Cluster(
+            "LoadTestStack: load-test session only, ~$0.016 per hour",
+            graph_attr=HOURLY_CLUSTER,
+        ):
+            consumer = Fargate("Fargate task (ECS)\nno NAT, state in memory")
+
         with Cluster("CoreStack: guardrails", graph_attr=SUB_CLUSTER):
             budget = Budgets("Budget\n$5 forecast, $15 actual")
             hourly = EventbridgeRule("Hourly rule")
@@ -115,3 +129,11 @@ with Diagram(
     site >> Edge(label="/ (OAC)", **BUILT) >> cdn
     appsync >> Edge(label="WebSocket push", **BUILT) >> fans
     cdn >> Edge(label="page, catch-up", **BUILT) >> fans
+
+    # Phase 6: load test, Fargate comparison, goal commentary
+    loadgen >> Edge(label="tracking frames\nput_records", **BUILT) >> stream
+    stream >> Edge(label="GetRecords loop", **BUILT) >> consumer
+    goals >> Edge(label="MatchGoal", **BUILT) >> commentary
+    commentary >> Edge(label="one call per goal", **BUILT) >> bedrock
+    commentary >> Edge(label="text once", **BUILT) >> state
+    commentary >> Edge(label="commentary message", **BUILT) >> appsync

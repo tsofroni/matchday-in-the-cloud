@@ -178,6 +178,12 @@ nothing billable behind.
 - **Done when:** you know at what event rate the 1-shard design breaks, what one replayed match costs in
   cents, and which parts you would move to containers or Flink.
 - **Post angle:** "Where serverless stops": the series finale, with numbers, a cost breakdown and the repo link.
+- **Built differently on purpose:** the tracking load is counted in its own metric (`TrackingLagMs`), so
+  the replay latency from Phase 5 stays comparable; the processor skips tracking frames before any S3 or
+  DynamoDB work. The Fargate task runs the public Lambda Python image with its source passed as the
+  command, because there is no Docker to build an image, and its VPC has no NAT gateway. The goal
+  commentary appears on the fan page only, not in the goal email, so the email never waits for a
+  model (ADR 0007, ADR 0008).
 
 ## Timeline
 
