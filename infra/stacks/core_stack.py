@@ -822,8 +822,9 @@ class CoreStack(Stack):
             code=lambda_.Code.from_asset(str(REPO_ROOT), exclude=SERVICES_PACKAGE_EXCLUDES),
             # Its own layer only, not the managed Powertools layer: no two copies of pydantic.
             layers=[layer],
-            memory_size=256,
-            timeout=Duration.seconds(30),
+            # CPU grows with memory: at 256 MB, loading the Anthropic SDK alone took most of 30 s.
+            memory_size=1024,
+            timeout=Duration.seconds(60),
             log_group=self._log_group("CommentaryLogs", f"/aws/lambda/{COMMENTARY_FUNCTION_NAME}"),
             environment={
                 "TABLE_NAME": table.table_name,
