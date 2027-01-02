@@ -26,22 +26,17 @@ come from your runs (setup guide, Phase 6, Parts B to D) and go into the tables 
 6. **The quota nobody mentions.** The usual fix for a slow Lambda consumer on one shard is a
    parallelization factor of up to 10. This account allows 10 concurrent Lambdas in total. A new
    account hits its Lambda quota before it hits Kinesis.
-7. **What a match costs.** Bottom-up: about 3.5 cents per session, half of it the idle shard-hour.
-   Measured: Cost Explorer for a day with one replay and nothing else. *(numbers)* The model writing
-   goal commentary is the cheapest line on the bill.
-8. **AI, with a short leash.** One sentence per goal from Claude Haiku on Bedrock, built only from the
-   facts in the event, written once, labelled as AI, and never in the path of the goal or the email.
-9. **Where serverless stops.** Event-shaped work stays serverless and costs nothing when no match is on.
+7. **What a match costs.** Bottom-up: about 3.4 cents per session, half of it the idle shard-hour.
+   Measured: Cost Explorer for a day with one replay and nothing else. *(numbers)*
+8. **Where serverless stops.** Event-shaped work stays serverless and costs nothing when no match is on.
    Stateful, high-frequency work (per-player state at 25 Hz) moves to Flink or containers. The verdict
    table from serverless-vs-production.md.
-10. **The repo link.** Everything is reproducible from the setup guide with one AWS account and about
+9. **The repo link.** Everything is reproducible from the setup guide with one AWS account and about
     a dollar.
 
 ## Checklist
 
-- [ ] `make commentary-check` output (Part A)
 - [ ] `make cost DAY=2027-01-01` totals (Part A), closes the Phase 5 open figure
-- [ ] Fan page at full time with three AI commentary lines (Part B)
 - [ ] `make cost` for the clean replay day (Part B, the next day)
 - [ ] `make load-test` and `make load-report` tables, Lambda run (Part C)
 - [ ] Optional: the `BATCH_SIZE=1000` run (Part C, step 5)
@@ -59,7 +54,7 @@ come from your runs (setup guide, Phase 6, Parts B to D) and go into the tables 
 | Break rate, Lambda consumer | *pending* | `make load-report`, `λ age s` |
 | Break rate, Fargate consumer | *pending* | `make load-report`, `F behind s` |
 | One replayed match, measured | *pending* cents (project tag) / … (account) | `make cost DAY=...` |
-| One replayed match, bottom-up | ~3.5 cents per session | docs/costs.md |
+| One replayed match, bottom-up | ~3.4 cents per session | docs/costs.md |
 | 1 January (Phases 3 to 5) | *pending* | `make cost DAY=2027-01-01` |
 | Emit → publish p95, batch window 0 | *pending* (was 2.15 s) | `make latency` |
 

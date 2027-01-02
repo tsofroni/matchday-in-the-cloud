@@ -94,31 +94,9 @@ def build_demo(fixture: Path = FIXTURE) -> dict[str, Any]:
             processor.process({"Records": records}, None)
     return {
         "note": "Recorded live messages for the test fixture (Leverkusen 3-0 Bayern, StatsBomb "
-        "open data). Written by python -m generator demo-page. The commentary lines are fixed "
-        "sample text to show the layout: no model is called for the demo.",
-        "updates": with_sample_commentary(recorder.messages),
+        "open data). Written by python -m generator demo-page.",
+        "updates": recorder.messages,
     }
-
-
-def with_sample_commentary(updates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """After each update with a goal, a commentary message like the one the Lambda sends."""
-    result = []
-    for update in updates:
-        result.append(update)
-        for event in update["events"]:
-            if event.get("isGoal"):
-                minute = int(event["matchClock"].split(":")[0])
-                result.append(
-                    {
-                        "type": "commentary",
-                        "matchId": update["matchId"],
-                        "eventId": event["eventId"],
-                        "text": f"Sample text, not written by a model: {event.get('player')} "
-                        f"scores for {event['team']} in minute {minute}.",
-                        "publishedAt": update["publishedAt"],
-                    }
-                )
-    return result
 
 
 class _NoGoals:

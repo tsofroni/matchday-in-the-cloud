@@ -23,7 +23,7 @@ Kinesis Data Streams (1 shard, provisioned) ── Firehose ──► S3 archive
         │
         ▼
 processor Lambda ──► DynamoDB match state ◄── catch-up Lambda (late joiners)
-        │        └─► EventBridge "goal" events ──► email, commentary Lambda (Bedrock)
+        │        └─► EventBridge "goal" events
         ▼
 AppSync Events /matches/{matchId} ──► static fan page (S3 + CloudFront + WAF)
 ```
@@ -32,7 +32,7 @@ Four CDK stacks keep idle cost near zero:
 
 | Stack | Lifetime | What is in it |
 |---|---|---|
-| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock, processor Lambda, DynamoDB match state, DLQ, MatchGoal rule (log group and email), archive bucket, Glue table and Athena workgroup, AppSync Events API and the catch-up Lambda, the load generator and the goal commentary Lambda (Bedrock). Nothing billed per hour. |
+| **CoreStack** | always on | Budget alerts, stack watchdog, match bucket, publisher Lambda, Step Functions match clock, processor Lambda, DynamoDB match state, DLQ, MatchGoal rule (log group and email), archive bucket, Glue table and Athena workgroup, AppSync Events API and the catch-up Lambda, the load generator. Nothing billed per hour. |
 | **MatchdayStack** | one replay session | The 1-shard Kinesis stream ($0.018 per hour, the only hourly cost) and what is bound to it: the processor's event source mapping and the Firehose archive. **Destroy after every session.** |
 | **FanStack** | always on | The public fan page: a private S3 bucket behind CloudFront on the flat-rate Free plan (WAF rate limit included, $0). Its own stack because the plan and its web ACL are set up in the console ([ADR 0006](docs/adr/0006-fan-page.md)). |
 | **LoadTestStack** | one load-test session | A small Fargate task (0.25 vCPU, arm64) that reads the stream with in-memory state, in a VPC with no NAT gateway (~$0.016 per hour). Only for the Lambda vs Fargate comparison ([ADR 0007](docs/adr/0007-load-test-and-fargate.md)). **Destroy in the same session.** |
@@ -47,7 +47,7 @@ Four CDK stacks keep idle cost near zero:
 | 3 | Processing and match state | ✅ done (two replays, one fingerprint; poisoned record in the DLQ; Athena 14-9 shots; goal to EventBridge in 1.1 s; [ADR 0004](docs/adr/0004-processing-and-match-state.md)) |
 | 4 | The xG model | ✅ done (Brier 0.0802 vs StatsBomb 0.0750 on 14,143 unseen shots; live state shows xG 1.01 - 0.87 next to 3-0; [ADR 0005](docs/adr/0005-xg-model.md)) |
 | 5 | The live fan page | ✅ done (two browsers live plus a late joiner in sync; 101 of 101 live messages published; emitted → published p95 2.1 s; [ADR 0006](docs/adr/0006-fan-page.md)) |
-| 6 | Limits, costs and lessons | 🚧 built (load test, Fargate consumer, cost report, AI goal commentary; [ADR 0007](docs/adr/0007-load-test-and-fargate.md), [ADR 0008](docs/adr/0008-goal-commentary-bedrock.md)); results pending |
+| 6 | Limits, costs and lessons | 🚧 built (load test, Fargate consumer, cost report; [ADR 0007](docs/adr/0007-load-test-and-fargate.md)); results pending |
 
 The full plan with "done when" checks is in [docs/plan.md](docs/plan.md).
 
@@ -144,12 +144,10 @@ from emit to screen (browser clock, approximate).
 - **Where one shard breaks:** synthetic tracking data (22 players and the ball, 25 frames a second per
   match, one ~570-byte record per frame) sent in steps of 1 to 50 matches, read once by the Lambda
   processor and once by a stateful Fargate task. Method and results: [docs/load-test.md](docs/load-test.md).
-- **What one replay costs:** bottom-up about 3.5 cents per session, half of it the idle shard-hour;
+- **What one replay costs:** bottom-up about 3.4 cents per session, half of it the idle shard-hour;
   measured with Cost Explorer (`make cost DAY=...`): [docs/costs.md](docs/costs.md).
 - **Where serverless stops:** MSK, Managed Flink and Fargate priced against this design, and what I
   would move: [docs/serverless-vs-production.md](docs/serverless-vs-production.md).
-- **AI goal commentary:** Claude Haiku on Amazon Bedrock writes one factual sentence per goal, shown
-  under the goal and labelled as AI ([ADR 0008](docs/adr/0008-goal-commentary-bedrock.md)).
 
 ```powershell
 make tracking                        # no AWS: preview the synthetic frames

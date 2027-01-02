@@ -9,8 +9,7 @@
   const demo = params.has("demo");
   const api = params.get("api") || ""; // e.g. https://dxxxx.cloudfront.net for a local page
 
-  // commentary: eventId -> the goal's one-line AI commentary (Phase 6, ADR 0008).
-  const model = { state: null, events: new Map(), latencies: [], commentary: new Map() };
+  const model = { state: null, events: new Map(), latencies: [] };
   const $ = (id) => document.getElementById(id);
   const SVG = "http://www.w3.org/2000/svg";
 
@@ -22,7 +21,6 @@
       // Fewer stored key events than we hold means the state was reset for a new replay.
       if (current && state.keyEvents < current.keyEvents && state.lastSeq < current.lastSeq) {
         model.events.clear();
-        model.commentary.clear();
         model.state = null;
       }
       if (!model.state || state.lastSeq >= model.state.lastSeq) model.state = state;
@@ -31,19 +29,11 @@
     for (const event of events || []) {
       if (!model.events.has(event.eventId)) fresh.push(event.eventId);
       model.events.set(event.eventId, event);
-      // A repeated goal without its commentary must not erase the one we already show.
-      if (event.commentary) model.commentary.set(event.eventId, event.commentary);
     }
     if (live) measure(events);
     render(new Set(fresh));
     // A message we never got (or a page that slept) shows as a gap: fetch the full picture.
     if (model.state && model.state.keyEvents > model.events.size) scheduleCatchUp();
-  }
-
-  function acceptCommentary(message) {
-    if (!message.eventId || typeof message.text !== "string") return;
-    model.commentary.set(message.eventId, message.text);
-    render(new Set([message.eventId]));
   }
 
   function measure(events) {
@@ -131,7 +121,6 @@
       } else if (data.type === "data") {
         const update = JSON.parse(data.event);
         if (update.type === "update") accept(update.state, update.events, { live: true });
-        else if (update.type === "commentary") acceptCommentary(update);
       } else if (data.type === "subscribe_error" || data.type === "error") {
         setConnection("Live updates unavailable", "down");
       }
@@ -260,16 +249,6 @@
         const small = document.createElement("small");
         small.textContent = detail;
         what.append(small);
-      }
-      const line = model.commentary.get(event.eventId);
-      if (line) {
-        const note = document.createElement("small");
-        note.className = "commentary";
-        const label = document.createElement("span");
-        label.className = "ai-label";
-        label.textContent = "AI commentary";
-        note.append(label, " ", line);
-        what.append(note);
       }
       const xg = document.createElement("span");
       xg.className = "xg";
@@ -456,8 +435,7 @@
     const demoData = await (await fetch("demo.json")).json();
     const speed = Number(params.get("speed") || "8"); // messages per second
     for (const update of demoData.updates) {
-      if (update.type === "commentary") acceptCommentary(update);
-      else accept(update.state, update.events);
+      accept(update.state, update.events);
       await new Promise((r) => setTimeout(r, 1000 / speed));
     }
   }

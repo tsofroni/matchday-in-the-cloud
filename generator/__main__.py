@@ -24,7 +24,6 @@ Phase 6:
   python -m generator load-test --steps 1,5,10 --seconds 60   loadgen steps (needs MatchdayStack)
   python -m generator load-report --minutes 15        per-minute stream and consumer numbers
   python -m generator cost --day 2027-01-01           Cost Explorer for one day ($0.02 a run)
-  python -m generator commentary-check --match 3895232  AI commentary for the last stored goal
 """
 
 from __future__ import annotations
@@ -343,33 +342,6 @@ def cmd_cost(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_commentary_check(args: argparse.Namespace) -> int:
-    from generator import cloud, limits
-    from infra.stacks.names import MATCH_STATE_TABLE_NAME
-
-    items = cloud.match_items(cloud.client("dynamodb"), MATCH_STATE_TABLE_NAME, args.match)
-    event = limits.goal_event(items)
-    detail = event["detail"]
-    print(f"Goal: {detail['player']} ({detail['matchClock']}), asking matchday-commentary ...")
-    from botocore.config import Config
-
-    # Longer than the function's 60 s timeout, and no retry: a retry would invoke it twice.
-    lambda_client = cloud.client(
-        "lambda", config=Config(read_timeout=90, retries={"max_attempts": 1})
-    )
-    result = limits.check_commentary(lambda_client, event)
-    status = result.get("status")
-    if status in ("published", "stored"):
-        print(f"AI commentary: {result['text']}")
-    elif status == "exists":
-        print("This goal already has a commentary (it is written once): see the fan page.")
-    else:
-        print(f"No commentary ({status}): {result.get('error', 'no reason given')}")
-        print("Logs: CloudWatch log group /aws/lambda/matchday-commentary")
-        return 1
-    return 0
-
-
 def _cloud_errors(func):
     def wrapper(args: argparse.Namespace) -> int:
         from generator.cloud import CloudError
@@ -514,11 +486,6 @@ def build_parser() -> argparse.ArgumentParser:
     cost = sub.add_parser("cost", help="Cost Explorer for one UTC day, $0.02 per run (AWS)")
     cost.add_argument("--day", help="YYYY-MM-DD, default yesterday")
     cost.set_defaults(func=_cloud_errors(cmd_cost))
-    check = sub.add_parser(
-        "commentary-check", help="AI commentary for the last stored goal of a match (AWS)"
-    )
-    check.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
-    check.set_defaults(func=_cloud_errors(cmd_commentary_check))
     return parser
 
 

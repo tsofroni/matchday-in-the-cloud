@@ -33,7 +33,7 @@ Measured numbers: see [load-test.md](load-test.md) (*pending your run*).
    plus $0.0156 per GB.
 3. **Lambda processes one batch per shard at a time.** The parallelization factor (up to 10 batches
    per shard) is the usual fix, but this account allows **10 concurrent Lambda executions in total**,
-   shared with the publisher, catch-up and commentary. A new account hits this before it hits Kinesis.
+   shared with the publisher, catch-up and load generator. A new account hits this before it hits Kinesis.
 4. **Lambda keeps no state between invocations.** Distance per player needs the last position of
    every player. In Lambda that means a DynamoDB read and write per frame or per batch: 25 writes a
    second per match (135,000 a match) at $0.7625 per million is about $0.10 per match in writes alone, plus latency. The
@@ -82,7 +82,6 @@ Notes:
 | Match clock | Step Functions | **gone** | A live feed has its own clock; the state machine exists only to replay |
 | Fan push | AppSync Events | **stays serverless** | Managed WebSockets scale with the audience; $1 per million operations |
 | Archive | Firehose to S3, Athena | **stays serverless** | Already decoupled and pay-per-GB; Parquet conversion becomes worth it at tracking volumes |
-| Goal commentary | Lambda + Bedrock | **stays serverless** | A few calls per match |
 
 **Where serverless stops:** at the first piece of *stateful, high-frequency* stream processing. The
 stream itself scales by adding shards, and everything event-shaped (goals, score, fan push, archive)

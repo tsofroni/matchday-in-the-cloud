@@ -37,8 +37,6 @@ def live_event(item: dict[str, Any]) -> dict[str, Any]:
         "onTarget": item.get("onTarget"),
         "xg": item.get("xg"),
         "emittedAt": item.get("emittedAt"),
-        # A goal's one-line AI commentary (Phase 6, ADR 0008), once the commentary Lambda wrote it.
-        "commentary": item.get("commentary"),
         **{key: details[key] for key in _DETAIL_FIELDS if key in details},
     }
     return {key: value for key, value in event.items() if value is not None}

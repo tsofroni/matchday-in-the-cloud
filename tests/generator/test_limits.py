@@ -1,4 +1,4 @@
-"""Phase 6 helpers: load-test steps, load report, Cost Explorer and the commentary check."""
+"""Phase 6 helpers: load-test steps, load report and Cost Explorer."""
 
 import io
 import json
@@ -141,54 +141,3 @@ def test_cost_report_excludes_credits_and_compares_tag_with_account():
 
 def test_yesterday_is_the_default_day():
     assert limits.yesterday(date(2027, 1, 2)) == date(2027, 1, 1)
-
-
-ITEMS = [
-    {"sk": "STATE", "homeTeam": "Bayer Leverkusen", "awayTeam": "Bayern Munich"},
-    {
-        "sk": "EVENT#000924#a",
-        "isGoal": True,
-        "scoringSide": "home",
-        "seq": 924,
-        "matchId": "3895232",
-        "eventId": "a",
-        "matchClock": "17:35",
-        "team": "Bayer Leverkusen",
-        "player": "Josip Stanišić",
-        "type": "Shot",
-        "xg": 0.16,
-    },
-    {
-        "sk": "EVENT#004156#c",
-        "isGoal": True,
-        "scoringSide": "home",
-        "seq": 4156,
-        "matchId": "3895232",
-        "eventId": "c",
-        "matchClock": "94:38",
-        "team": "Bayer Leverkusen",
-        "player": "Jeremie Frimpong",
-        "type": "Shot",
-        "xg": 0.0029,
-    },
-]
-
-
-def test_goal_event_is_the_last_goal_with_the_score_after_it():
-    event = limits.goal_event(ITEMS)
-    detail = event["detail"]
-    assert event["detail-type"] == "MatchGoal"
-    assert detail["player"] == "Jeremie Frimpong"
-    assert detail["score"] == {"home": 2, "away": 0}
-    assert detail["homeTeam"] == "Bayer Leverkusen"
-
-
-def test_goal_event_needs_a_stored_goal():
-    with pytest.raises(CloudError, match="replay"):
-        limits.goal_event(ITEMS[:1])
-
-
-def test_check_commentary_invokes_the_commentary_function():
-    client = FakeLambda([{"status": "published", "text": "Three."}])
-    assert limits.check_commentary(client, {"detail": {}})["text"] == "Three."
-    assert client.calls[0][0] == "matchday-commentary"

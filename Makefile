@@ -23,7 +23,7 @@ show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts g
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
 	convert replay-local upload tail state reset-state poison dlq shots diagrams \
 	shots-data train-xg notebook fan-up fan-diff web-up web-local web-demo fan-url latency \
-	layers loadtest-up loadtest-down load-test load-report cost tracking commentary-check
+	loadtest-up loadtest-down load-test load-report cost tracking
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
@@ -32,7 +32,7 @@ help:
 	@echo Phase 3, AWS_PROFILE: state MATCH=3895232 - reset-state - poison - dlq - shots
 	@echo Phase 4, local, needs requirements-model.txt: shots-data - train-xg - notebook
 	@echo Phase 5: fan-up FAN_WEB_ACL=arn - fan-diff - web-up - fan-url - latency - web-demo and web-local, no AWS
-	@echo Phase 6: layers - commentary-check - load-test STEPS=1,5,10 - load-report - loadtest-up - loadtest-down - cost DAY=2027-01-01
+	@echo Phase 6: load-test STEPS=1,5,10 - load-report - loadtest-up - loadtest-down - cost DAY=2027-01-01
 	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
@@ -51,15 +51,11 @@ format:
 test:
 	$(PYTHON) -m pytest
 
-# The commentary Lambda's layer (Phase 6): Linux arm64 wheels via pip, no Docker. Skips if built.
-layers:
-	$(PYTHON) -m infra.build_layers
-
-synth: layers
+synth:
 	$(require-email)
 	$(CDK) synth $(CDK_CONTEXT)
 
-diff: layers
+diff:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -67,25 +63,25 @@ diff: layers
 
 # Bootstraps the environment the app targets (account of the active credentials, eu-central-1).
 # The CLI synthesizes the app first, so it needs the venv and BUDGET_EMAIL like the other targets.
-bootstrap: layers
+bootstrap:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) bootstrap $(CDK_CONTEXT)
 
-core-up: layers
+core-up:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) deploy CoreStack $(CDK_CONTEXT)
 
-matchday-up: layers
+matchday-up:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) deploy MatchdayStack $(CDK_CONTEXT)
 
-matchday-down: layers
+matchday-down:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -93,13 +89,13 @@ matchday-down: layers
 
 # Fan page (Phase 5, ADR 0006). FanStack is free on CloudFront's Free plan; after subscribing it in
 # the console, always pass FAN_WEB_ACL=<web ACL ARN> so a redeploy keeps the plan's web ACL.
-fan-diff: layers
+fan-diff:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) diff FanStack $(CDK_CONTEXT)
 
-fan-up: layers
+fan-up:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -131,13 +127,13 @@ web-local:
 STEPS ?= 1,5,10,20,30,40,50
 STEP_SECONDS ?= 60
 LOAD_MINUTES ?= 15
-loadtest-up: layers
+loadtest-up:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) deploy LoadTestStack $(CDK_CONTEXT)
 
-loadtest-down: layers
+loadtest-down:
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -159,11 +155,6 @@ cost:
 
 tracking:
 	$(PYTHON) -m generator tracking --seconds 1
-
-# Invokes the commentary Lambda for the last stored goal: tests the layer, IAM and Bedrock access.
-commentary-check:
-	$(require-profile)
-	$(PYTHON) -m generator commentary-check --match $(MATCH)
 
 # Local generator (Phase 1, no AWS). MATCH=synthetic generates a random match instead.
 MATCH ?= 3895232
