@@ -620,7 +620,7 @@ def test_commentary_settings_and_own_layer(template):
     # Enough CPU to load the SDK quickly; two 20 s model attempts fit in the timeout.
     assert (props["MemorySize"], props["Timeout"]) == (1024, 60)
     variables = props["Environment"]["Variables"]
-    assert variables["COMMENTARY_MODEL"] == "anthropic.claude-haiku-5-5"
+    assert variables["COMMENTARY_MODEL"] == "eu.anthropic.claude-haiku-5-5"
     assert set(variables) >= {"TABLE_NAME", "EVENTS_HTTP_DOMAIN"}
     # Only its own layer (SDK + pinned Powertools), never the managed Powertools layer too.
     assert len(props["Layers"]) == 1
@@ -631,13 +631,43 @@ def test_commentary_settings_and_own_layer(template):
     )
 
 
-def test_commentary_may_call_only_the_one_model(template):
-    statement = _statement_with(template, "matchday-commentary", "bedrock-mantle:CreateInference")
-    assert statement["Action"] == "bedrock-mantle:CreateInference"
-    assert statement["Condition"] == {
-        "StringEquals": {"bedrock-mantle:Model": "anthropic.claude-haiku-5-5"}
-    }
-    assert ":bedrock-mantle:" in json.dumps(statement["Resource"])
+def _bedrock_statements(template):
+    return [
+        s
+        for s in _function_statements(template, "matchday-commentary")
+        if s["Action"] == "bedrock:InvokeModel"
+    ]
+
+
+def test_commentary_may_call_only_the_one_model_through_the_eu_profile(template):
+    profile, model = _bedrock_statements(template)
+    # The EU inference profile in this region ...
+    assert "inference-profile/eu.anthropic.claude-haiku-5-5" in json.dumps(profile["Resource"])
+    assert "Condition" not in profile
+    # ... and the foundation model in each EU region it routes to, only through that profile.
+    assert model["Resource"] == [
+        f"arn:aws:bedrock:{region}::foundation-model/anthropic.claude-haiku-5-5"
+        for region in (
+            "eu-central-1",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-3",
+        )
+    ]
+    condition = model["Condition"]["StringEquals"]["bedrock:InferenceProfileArn"]
+    assert "inference-profile/eu.anthropic.claude-haiku-5-5" in json.dumps(condition)
+
+
+def test_a_plain_model_id_gets_the_foundation_model_in_this_region_only():
+    context = {"budgetEmail": "test@example.com", "commentaryModel": "anthropic.claude-haiku-4-5"}
+    app = build_app(cdk.App(context=context))
+    template = Template.from_stack(app.node.find_child("CoreStack"))
+    (statement,) = _bedrock_statements(template)
+    assert statement["Resource"] == (
+        "arn:aws:bedrock:eu-central-1::foundation-model/anthropic.claude-haiku-4-5"
+    )
 
 
 def test_commentary_reads_and_updates_items_and_publishes_to_the_namespace(template):
@@ -649,7 +679,8 @@ def test_commentary_reads_and_updates_items_and_publishes_to_the_namespace(templ
     )
     assert actions == [
         "appsync:EventPublish",
-        "bedrock-mantle:CreateInference",
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModel",
         "dynamodb:GetItem",
         "dynamodb:UpdateItem",
     ]

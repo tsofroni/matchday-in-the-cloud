@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import aws_cdk as cdk  # noqa: E402
 
-from infra.stacks.core_stack import CoreStack  # noqa: E402
+from infra.stacks.core_stack import DEFAULT_COMMENTARY_MODEL, CoreStack  # noqa: E402
 from infra.stacks.fan_stack import FanStack  # noqa: E402
 from infra.stacks.loadtest_stack import LoadTestStack  # noqa: E402
 from infra.stacks.matchday_stack import (  # noqa: E402
@@ -57,8 +57,7 @@ def build_app(app: cdk.App) -> cdk.App:
             or os.getenv(COMMENTARY_LAYER_ENV)
             or Path(__file__).resolve().parent.parent / "build" / "layers" / "commentary"
         ),
-        commentary_model=app.node.try_get_context("commentaryModel")
-        or "anthropic.claude-haiku-5-5",
+        commentary_model=app.node.try_get_context("commentaryModel") or DEFAULT_COMMENTARY_MODEL,
         description="Matchday in the Cloud: always-on core (budget, stack watchdog).",
     )
     MatchdayStack(

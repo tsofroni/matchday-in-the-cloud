@@ -41,7 +41,7 @@ GOAL_EVENT = {
 
 
 class FakeWriter:
-    model = "anthropic.claude-haiku-5-5"
+    model = "eu.anthropic.claude-haiku-5-5"
 
     def __init__(self, text="Frimpong seals it in stoppage time: 3-0 Leverkusen.", fail=False):
         self.text = text
@@ -131,7 +131,7 @@ def test_comment_is_stored_and_published(store):
     assert result["status"] == "published"
     item = stored_item(store)
     assert item["commentary"] == "Frimpong seals it in stoppage time: 3-0 Leverkusen."
-    assert item["commentaryModel"] == "anthropic.claude-haiku-5-5"
+    assert item["commentaryModel"] == "eu.anthropic.claude-haiku-5-5"
     channel, message = live.messages[0]
     assert channel == "/matches/3895232"
     assert message["type"] == "commentary"
@@ -227,7 +227,7 @@ def message(text, stop_reason="end_turn"):
 
 def writer_with(messages):
     return BedrockWriter(
-        "anthropic.claude-haiku-5-5", "eu-central-1", client=SimpleNamespace(messages=messages)
+        "eu.anthropic.claude-haiku-5-5", "eu-central-1", client=SimpleNamespace(messages=messages)
     )
 
 
@@ -235,7 +235,7 @@ def test_writer_asks_for_one_sentence_at_low_effort():
     messages = FakeMessages(response=message("Frimpong makes it three.\n"))
     assert writer_with(messages).write("facts") == "Frimpong makes it three."
     kwargs = messages.kwargs
-    assert kwargs["model"] == "anthropic.claude-haiku-5-5"
+    assert kwargs["model"] == "eu.anthropic.claude-haiku-5-5"
     assert kwargs["output_config"] == {"effort": "low"}
     assert "one sentence" in kwargs["system"]
     assert kwargs["messages"] == [{"role": "user", "content": "facts"}]
@@ -248,8 +248,18 @@ def test_writer_treats_a_refusal_as_no_commentary():
 
 def test_writer_turns_api_errors_into_commentary_errors():
     request = httpx2.Request(
-        "POST", "https://bedrock-mantle.eu-central-1.api.aws/anthropic/v1/messages"
+        "POST", "https://bedrock-runtime.eu-central-1.amazonaws.com/model/x/invoke"
     )
     error = anthropic.APIConnectionError(request=request)
     with pytest.raises(CommentaryError, match="connection"):
+        writer_with(FakeMessages(error=error)).write("facts")
+
+
+def test_writer_keeps_bedrocks_reason_for_api_errors():
+    request = httpx2.Request(
+        "POST", "https://bedrock-runtime.eu-central-1.amazonaws.com/model/x/invoke"
+    )
+    response = httpx2.Response(404, request=request, json={"message": "model not found"})
+    error = anthropic.NotFoundError("model not found", response=response, body=None)
+    with pytest.raises(CommentaryError, match="API error 404: model not found"):
         writer_with(FakeMessages(error=error)).write("facts")

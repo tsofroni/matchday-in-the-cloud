@@ -13,8 +13,10 @@ each goal it:
 A failure anywhere is logged and counted (CommentaryFailed) and never raised: the goal, its
 email and the live page do not depend on the model (ADR 0008).
 
-The model is called through the official Anthropic SDK's Bedrock client (bedrock-mantle
-endpoint, SigV4 with the function's role). The SDK and a pinned Powertools come from the
+The model is called through the official Anthropic SDK's Bedrock client (bedrock-runtime
+InvokeModel, SigV4 with the function's role), by the EU inference profile: in eu-central-1,
+Claude Haiku 5.5 is not served in-region, and it isn't on the bedrock-mantle endpoint there.
+The SDK and a pinned Powertools come from the
 function's own Lambda layer, built by `make layers` (the shared Powertools layer is not attached,
 so the two can't disagree on pydantic).
 """
@@ -31,7 +33,7 @@ from typing import Any, Protocol
 # CPU, and a request-time import at 256 MB used up the whole 30 s timeout (Phase 6 fix).
 import anthropic
 import boto3
-from anthropic import AnthropicBedrockMantle
+from anthropic import AnthropicBedrock
 from aws_lambda_powertools import Logger, Metrics
 from aws_lambda_powertools.metrics import MetricUnit
 from aws_lambda_powertools.utilities.typing import LambdaContext
@@ -44,7 +46,7 @@ from services.processor.state import event_sk, from_dynamo, match_pk, to_dynamo
 logger = Logger()
 metrics = Metrics()
 
-DEFAULT_MODEL = "anthropic.claude-haiku-5-5"
+DEFAULT_MODEL = "eu.anthropic.claude-haiku-5-5"
 MAX_CHARS = 200
 # Thinking counts against max_tokens; at low effort a one-liner needs a few hundred at most.
 MAX_TOKENS = 1024
@@ -132,13 +134,13 @@ def clean(text: str) -> str:
 
 
 class BedrockWriter:
-    """Claude Haiku on Amazon Bedrock through the Anthropic SDK's Mantle client."""
+    """Claude Haiku on Amazon Bedrock through the Anthropic SDK's Bedrock client."""
 
     def __init__(self, model: str, region: str, client=None):
         self.model = model
         if client is None:
             # Two attempts of at most 20 s each stay inside the 60 s function timeout.
-            client = AnthropicBedrockMantle(aws_region=region, timeout=20.0, max_retries=1)
+            client = AnthropicBedrock(aws_region=region, timeout=20.0, max_retries=1)
         self._client = client
 
     def write(self, facts: str) -> str:
@@ -154,7 +156,10 @@ class BedrockWriter:
         except anthropic.RateLimitError as error:
             raise CommentaryError("rate limited") from error
         except anthropic.APIStatusError as error:
-            raise CommentaryError(f"API error {error.status_code}") from error
+            # Bedrock's message says what is wrong (model ID, access, parameters); no secrets.
+            raise CommentaryError(
+                f"API error {error.status_code}: {error.message[:200]}"
+            ) from error
         except anthropic.APIConnectionError as error:
             raise CommentaryError("no connection to Bedrock") from error
         if message.stop_reason == "refusal":

@@ -38,10 +38,11 @@ timing holds. The commentary appears on the page only.
 
 ### Model and SDK
 
-- **Claude Haiku 5.5** (`anthropic.claude-haiku-5-5`), the smallest current Claude model, enough for one
-  sentence. A CDK context value (`commentaryModel`) can change it.
-- The official **Anthropic Python SDK** (`anthropic[bedrock]`) through its Bedrock client, on the
-  `bedrock-mantle` endpoint in eu-central-1, signed with the function's role.
+- **Claude Haiku 5.5**, the smallest current Claude model, enough for one sentence, called by its
+  **EU inference profile** `eu.anthropic.claude-haiku-5-5`. A CDK context value (`commentaryModel`) can
+  change it.
+- The official **Anthropic Python SDK** (`anthropic[bedrock]`) through its `AnthropicBedrock` client:
+  `bedrock-runtime` InvokeModel in eu-central-1, signed with the function's role.
 - Thinking is adaptive by default on this model; the call asks for `effort: low`, caps `max_tokens`
   at 1,024 and treats `stop_reason: "refusal"` as a failure.
 - The SDK ships in the function's **own layer**, built by `make layers` with pip's cross-platform
@@ -66,9 +67,11 @@ counted as `CommentaryWritten`.
 
 ### Permissions
 
-- `bedrock-mantle:CreateInference` on `arn:aws:bedrock-mantle:eu-central-1:<account>:project/*`, with the
-  condition `bedrock-mantle:Model = anthropic.claude-haiku-5-5`. No other model can be called with
-  this role.
+- `bedrock:InvokeModel` on the inference profile `eu.anthropic.claude-haiku-5-5` in eu-central-1, and on
+  the foundation model `anthropic.claude-haiku-5-5` in the six EU regions the profile routes to
+  (Frankfurt, Stockholm, Milan, Spain, Ireland, Paris), with the condition
+  `bedrock:InferenceProfileArn` = that profile. No other model, and no direct call that bypasses the
+  profile, is allowed.
 - `dynamodb:GetItem` and `dynamodb:UpdateItem` on the match-state table.
 - `appsync:EventPublish` on the live namespace (the same grant as the processor).
 
@@ -87,13 +90,15 @@ endpoint, third-party listings in January 2027; check the Bedrock pricing page),
   request, where the SDK's own timeout doesn't apply. Fix: the import moved to module load (the init
   phase), memory went to 1024 MB (about four times the CPU) and the timeout to 60 s. The extra memory
   costs about $0.0001 per goal.
-- **Where the request runs.** In eu-central-1, Bedrock offers Claude Haiku 5.5 only through the `eu.`
-  and `global.` inference profiles (`aws bedrock list-foundation-models`), and Anthropic's Bedrock page
-  lists Frankfurt with the endpoint types *Global, EU*, not *In-region only*. So a request from
-  Frankfurt is served somewhere in the EU or, on the global route, anywhere, not necessarily in
-  Frankfurt itself. For public match facts that is acceptable. The page doesn't say how the regional
-  Mantle hostname treats the plain model ID in such a region; `make commentary-check` answers it: a
-  `400`/`404` naming the model would mean switching the model ID or route.
+- **Second lesson: the endpoint (2027-01-02).** The first design used the newer `bedrock-mantle`
+  endpoint with the plain model ID. It answered 404: AWS's model card lists Claude Haiku 5.5 on Mantle
+  only in GovCloud, and on `bedrock-runtime` in-region only in London. In Frankfurt the model is
+  offered only through the `eu.` and `global.` inference profiles (`aws bedrock
+  list-foundation-models` says `INFERENCE_PROFILE`). The function now uses `bedrock-runtime` with the
+  EU profile.
+- **Where the request runs.** The EU profile serves each request in one of six EU regions, not
+  necessarily Frankfurt. Billing stays in eu-central-1. For public match facts that is acceptable;
+  `global.` would avoid the regional price premium, but may route anywhere.
 - **One console step:** Bedrock model access for Claude Haiku 5.5 (the Anthropic first-use form).
   Without it every call fails with `CommentaryFailed` and the page shows goals without commentary.
   `make commentary-check` tests layer, permission and model access against a stored goal, before a
