@@ -29,13 +29,13 @@ class CloudError(RuntimeError):
     """A precondition in AWS is missing; the message says what to run."""
 
 
-def client(service: str):
+def client(service: str, region: str = REGION, **kwargs):
     # Never fall back to the default profile: on this machine it belongs to another account.
     if not os.environ.get("AWS_PROFILE") and not os.environ.get("AWS_ACCESS_KEY_ID"):
         raise CloudError('AWS_PROFILE is not set. In PowerShell: $env:AWS_PROFILE = "matchday"')
     import boto3  # imported here so the local commands work without boto3
 
-    return boto3.client(service, region_name=REGION)
+    return boto3.client(service, region_name=region, **kwargs)
 
 
 def core_outputs(cfn) -> dict[str, str]:

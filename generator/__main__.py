@@ -19,6 +19,12 @@ Phase 5 (needs AWS_PROFILE):
   python -m generator fan-url --match 3895232         the fan page link
   python -m generator latency --minutes 120           p50/p95/p99 emit-to-process and -publish
   python -m generator demo-page                       web/demo.json for ?demo=1, no AWS
+Phase 6:
+  python -m generator tracking --seconds 1            print synthetic tracking frames, no AWS
+  python -m generator load-test --steps 1,5,10 --seconds 60   loadgen steps (needs MatchdayStack)
+  python -m generator load-report --minutes 15        per-minute stream and consumer numbers
+  python -m generator cost --day 2027-01-01           Cost Explorer for one day ($0.02 a run)
+  python -m generator commentary-check --match 3895232  AI commentary for the last stored goal
 """
 
 from __future__ import annotations
@@ -284,6 +290,79 @@ def cmd_demo_page(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tracking(args: argparse.Namespace) -> int:
+    from services.common.tracking import TrackingMatch
+
+    match = TrackingMatch(args.match, seed=args.seed)
+    for frame in match.frames(args.seconds):
+        print(frame.to_json())
+    return 0
+
+
+def cmd_load_test(args: argparse.Namespace) -> int:
+    from botocore.config import Config
+
+    from generator import cloud, limits
+
+    steps = limits.parse_steps(args.steps)
+    lambda_client = cloud.client(
+        "lambda", config=Config(read_timeout=150, retries={"max_attempts": 1})
+    )
+    total = len(steps) * (args.seconds + args.pause)
+    print(f"Load test: {len(steps)} steps of {args.seconds} s, about {total / 60:.0f} min.")
+    print(limits.format_step_header())
+    limits.run_load_test(
+        lambda_client,
+        steps,
+        args.seconds,
+        pause=args.pause,
+        on_step=lambda result: print(limits.format_step(result), flush=True),
+    )
+    print("Done. Wait 2 minutes for CloudWatch, then: make load-report")
+    return 0
+
+
+def cmd_load_report(args: argparse.Namespace) -> int:
+    from generator import cloud, limits
+
+    rows = limits.load_report(cloud.client("cloudwatch"), minutes=args.minutes)
+    for line in limits.format_report(rows):
+        print(line)
+    return 0
+
+
+def cmd_cost(args: argparse.Namespace) -> int:
+    from datetime import date
+
+    from generator import cloud, limits
+
+    day = date.fromisoformat(args.day) if args.day else limits.yesterday()
+    report = limits.cost_report(cloud.client("ce", region="us-east-1"), day)
+    for line in limits.format_cost(report, day):
+        print(line)
+    return 0
+
+
+def cmd_commentary_check(args: argparse.Namespace) -> int:
+    from generator import cloud, limits
+    from infra.stacks.names import MATCH_STATE_TABLE_NAME
+
+    items = cloud.match_items(cloud.client("dynamodb"), MATCH_STATE_TABLE_NAME, args.match)
+    event = limits.goal_event(items)
+    detail = event["detail"]
+    print(f"Goal: {detail['player']} ({detail['matchClock']}), asking matchday-commentary ...")
+    result = limits.check_commentary(cloud.client("lambda"), event)
+    status = result.get("status")
+    if status in ("published", "stored"):
+        print(f"AI commentary: {result['text']}")
+    elif status == "exists":
+        print("This goal already has a commentary (it is written once): see the fan page.")
+    else:
+        print(f"No commentary ({status}). Check the logs: /aws/lambda/matchday-commentary")
+        return 1
+    return 0
+
+
 def _cloud_errors(func):
     def wrapper(args: argparse.Namespace) -> int:
         from generator.cloud import CloudError
@@ -411,6 +490,28 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "demo-page", help="write web/demo.json from the test fixture (needs requirements-dev)"
     ).set_defaults(func=cmd_demo_page)
+
+    tracking = sub.add_parser("tracking", help="print synthetic tracking frames (25 a second)")
+    tracking.add_argument("--match", default="load-01")
+    tracking.add_argument("--seconds", type=float, default=1.0)
+    tracking.add_argument("--seed", type=int, default=7)
+    tracking.set_defaults(func=cmd_tracking)
+    load_test = sub.add_parser("load-test", help="run the loadgen Lambda step by step (AWS)")
+    load_test.add_argument("--steps", default="1,5,10,20,30,40,50", help="matches per step")
+    load_test.add_argument("--seconds", type=int, default=60, help="seconds per step, 10-90")
+    load_test.add_argument("--pause", type=float, default=20.0, help="seconds between steps")
+    load_test.set_defaults(func=_cloud_errors(cmd_load_test))
+    report = sub.add_parser("load-report", help="per-minute stream and consumer metrics (AWS)")
+    report.add_argument("--minutes", type=int, default=15, help="window, default 15")
+    report.set_defaults(func=_cloud_errors(cmd_load_report))
+    cost = sub.add_parser("cost", help="Cost Explorer for one UTC day, $0.02 per run (AWS)")
+    cost.add_argument("--day", help="YYYY-MM-DD, default yesterday")
+    cost.set_defaults(func=_cloud_errors(cmd_cost))
+    check = sub.add_parser(
+        "commentary-check", help="AI commentary for the last stored goal of a match (AWS)"
+    )
+    check.add_argument("--match", default=statsbomb.DEFAULT_MATCH_ID)
+    check.set_defaults(func=_cloud_errors(cmd_commentary_check))
     return parser
 
 

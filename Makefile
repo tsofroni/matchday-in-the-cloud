@@ -6,7 +6,11 @@ PYTHON ?= python
 CDK_VERSION ?= 2.1151.0
 CDK := npx --yes aws-cdk@$(CDK_VERSION)
 # FAN_WEB_ACL: the web ACL the CloudFront Free plan attached (Phase 5); kept on every FanStack deploy.
-CDK_CONTEXT = -c budgetEmail=$(BUDGET_EMAIL) $(if $(FAN_WEB_ACL),-c fanWebAclArn=$(FAN_WEB_ACL))
+# PROCESSOR=off, BATCH_SIZE, BATCH_WINDOW: optional event source mapping settings (Phase 6).
+CDK_CONTEXT = -c budgetEmail=$(BUDGET_EMAIL) $(if $(FAN_WEB_ACL),-c fanWebAclArn=$(FAN_WEB_ACL)) \
+	$(if $(PROCESSOR),-c processorEnabled=$(PROCESSOR)) \
+	$(if $(BATCH_SIZE),-c processorBatchSize=$(BATCH_SIZE)) \
+	$(if $(BATCH_WINDOW),-c processorBatchWindow=$(BATCH_WINDOW))
 
 # Guard for every target that synthesizes the CDK app.
 require-email = $(if $(BUDGET_EMAIL),,$(error BUDGET_EMAIL is not set. Example: make $@ BUDGET_EMAIL=you@example.com))
@@ -18,7 +22,8 @@ show-account = @echo Target AWS account for profile $(AWS_PROFILE): && aws sts g
 
 .PHONY: help install lint format test synth diff bootstrap core-up matchday-up matchday-down replay \
 	convert replay-local upload tail state reset-state poison dlq shots diagrams \
-	shots-data train-xg notebook fan-up fan-diff web-up web-local web-demo fan-url latency
+	shots-data train-xg notebook fan-up fan-diff web-up web-local web-demo fan-url latency \
+	layers loadtest-up loadtest-down load-test load-report cost tracking commentary-check
 
 help:
 	@echo Targets: install lint format test synth diff bootstrap core-up matchday-up matchday-down replay
@@ -27,6 +32,7 @@ help:
 	@echo Phase 3, AWS_PROFILE: state MATCH=3895232 - reset-state - poison - dlq - shots
 	@echo Phase 4, local, needs requirements-model.txt: shots-data - train-xg - notebook
 	@echo Phase 5: fan-up FAN_WEB_ACL=arn - fan-diff - web-up - fan-url - latency - web-demo and web-local, no AWS
+	@echo Phase 6: layers - commentary-check - load-test STEPS=1,5,10 - load-report - loadtest-up - loadtest-down - cost DAY=2027-01-01
 	@echo Docs: diagrams renders docs/diagrams/*.png, needs requirements-docs.txt and Graphviz
 	@echo CDK targets need BUDGET_EMAIL=you@example.com and, for AWS calls, AWS_PROFILE.
 
@@ -45,11 +51,15 @@ format:
 test:
 	$(PYTHON) -m pytest
 
-synth:
+# The commentary Lambda's layer (Phase 6): Linux arm64 wheels via pip, no Docker. Skips if built.
+layers:
+	$(PYTHON) -m infra.build_layers
+
+synth: layers
 	$(require-email)
 	$(CDK) synth $(CDK_CONTEXT)
 
-diff:
+diff: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -57,25 +67,25 @@ diff:
 
 # Bootstraps the environment the app targets (account of the active credentials, eu-central-1).
 # The CLI synthesizes the app first, so it needs the venv and BUDGET_EMAIL like the other targets.
-bootstrap:
+bootstrap: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) bootstrap $(CDK_CONTEXT)
 
-core-up:
+core-up: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) deploy CoreStack $(CDK_CONTEXT)
 
-matchday-up:
+matchday-up: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) deploy MatchdayStack $(CDK_CONTEXT)
 
-matchday-down:
+matchday-down: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -83,13 +93,13 @@ matchday-down:
 
 # Fan page (Phase 5, ADR 0006). FanStack is free on CloudFront's Free plan; after subscribing it in
 # the console, always pass FAN_WEB_ACL=<web ACL ARN> so a redeploy keeps the plan's web ACL.
-fan-diff:
+fan-diff: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
 	$(CDK) diff FanStack $(CDK_CONTEXT)
 
-fan-up:
+fan-up: layers
 	$(require-email)
 	$(require-profile)
 	$(show-account)
@@ -115,6 +125,45 @@ web-demo:
 
 web-local:
 	$(PYTHON) -m http.server 8000 --directory web
+
+# Limits, costs and lessons (Phase 6, ADR 0007). load-test needs MatchdayStack (the stream);
+# loadtest-up adds the Fargate consumer (billed per hour: destroy it with loadtest-down the same day).
+STEPS ?= 1,5,10,20,30,40,50
+STEP_SECONDS ?= 60
+LOAD_MINUTES ?= 15
+loadtest-up: layers
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) deploy LoadTestStack $(CDK_CONTEXT)
+
+loadtest-down: layers
+	$(require-email)
+	$(require-profile)
+	$(show-account)
+	$(CDK) destroy LoadTestStack --force $(CDK_CONTEXT)
+
+load-test:
+	$(require-profile)
+	$(show-account)
+	$(PYTHON) -m generator load-test --steps $(STEPS) --seconds $(STEP_SECONDS)
+
+load-report:
+	$(require-profile)
+	$(PYTHON) -m generator load-report --minutes $(LOAD_MINUTES)
+
+# Cost Explorer for one UTC day (default yesterday). Each run costs $0.02 (two API calls).
+cost:
+	$(require-profile)
+	$(PYTHON) -m generator cost $(if $(DAY),--day $(DAY))
+
+tracking:
+	$(PYTHON) -m generator tracking --seconds 1
+
+# Invokes the commentary Lambda for the last stored goal: tests the layer, IAM and Bedrock access.
+commentary-check:
+	$(require-profile)
+	$(PYTHON) -m generator commentary-check --match $(MATCH)
 
 # Local generator (Phase 1, no AWS). MATCH=synthetic generates a random match instead.
 MATCH ?= 3895232
