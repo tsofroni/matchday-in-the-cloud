@@ -351,14 +351,21 @@ def cmd_commentary_check(args: argparse.Namespace) -> int:
     event = limits.goal_event(items)
     detail = event["detail"]
     print(f"Goal: {detail['player']} ({detail['matchClock']}), asking matchday-commentary ...")
-    result = limits.check_commentary(cloud.client("lambda"), event)
+    from botocore.config import Config
+
+    # Longer than the function's 60 s timeout, and no retry: a retry would invoke it twice.
+    lambda_client = cloud.client(
+        "lambda", config=Config(read_timeout=90, retries={"max_attempts": 1})
+    )
+    result = limits.check_commentary(lambda_client, event)
     status = result.get("status")
     if status in ("published", "stored"):
         print(f"AI commentary: {result['text']}")
     elif status == "exists":
         print("This goal already has a commentary (it is written once): see the fan page.")
     else:
-        print(f"No commentary ({status}). Check the logs: /aws/lambda/matchday-commentary")
+        print(f"No commentary ({status}): {result.get('error', 'no reason given')}")
+        print("Logs: CloudWatch log group /aws/lambda/matchday-commentary")
         return 1
     return 0
 

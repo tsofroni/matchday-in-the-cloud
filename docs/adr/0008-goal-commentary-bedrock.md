@@ -21,8 +21,8 @@ goal. It must not put anything that already works at risk:
 
 ### Trigger and flow
 
-A third target on the existing MatchGoal rule: the Lambda `matchday-commentary` (CoreStack, 256 MB,
-30 s, free while idle). EventBridge retries it twice within 10 minutes. For each goal it:
+A third target on the existing MatchGoal rule: the Lambda `matchday-commentary` (CoreStack, 1024 MB,
+60 s, free while idle). EventBridge retries it twice within 10 minutes. For each goal it:
 
 1. **Reads the goal item** (consistent read). If it already has `commentary`, it stops.
 2. **Asks the model** for one sentence built only from the facts in the event: minute, scoring team,
@@ -61,7 +61,7 @@ timing holds. The commentary appears on the page only.
 
 Any failure (throttling, a timeout, no model access, a refusal, an empty answer) is logged as a
 warning, counted as `CommentaryFailed`, and **not raised**. The goal row simply has no commentary. The
-SDK retries once, with 10 s per attempt, so the function never outlasts its 30 s timeout. Success is
+SDK retries once, with 20 s per attempt, so the function never outlasts its 60 s timeout. Success is
 counted as `CommentaryWritten`.
 
 ### Permissions
@@ -81,6 +81,19 @@ endpoint, third-party listings in January 2027; check the Bedrock pricing page),
 
 ## Consequences
 
+- **Lesson from the first run (2027-01-02): CPU, not the model, was the limit.** At 256 MB the function
+  timed out after 30 s without a single log line. Importing the Anthropic SDK takes about 5 s on a full
+  desktop core, and 256 MB gives a Lambda roughly a seventh of a vCPU; the import ran inside the first
+  request, where the SDK's own timeout doesn't apply. Fix: the import moved to module load (the init
+  phase), memory went to 1024 MB (about four times the CPU) and the timeout to 60 s. The extra memory
+  costs about $0.0001 per goal.
+- **Where the request runs.** In eu-central-1, Bedrock offers Claude Haiku 5.5 only through the `eu.`
+  and `global.` inference profiles (`aws bedrock list-foundation-models`), and Anthropic's Bedrock page
+  lists Frankfurt with the endpoint types *Global, EU*, not *In-region only*. So a request from
+  Frankfurt is served somewhere in the EU or, on the global route, anywhere, not necessarily in
+  Frankfurt itself. For public match facts that is acceptable. The page doesn't say how the regional
+  Mantle hostname treats the plain model ID in such a region; `make commentary-check` answers it: a
+  `400`/`404` naming the model would mean switching the model ID or route.
 - **One console step:** Bedrock model access for Claude Haiku 5.5 (the Anthropic first-use form).
   Without it every call fails with `CommentaryFailed` and the page shows goals without commentary.
   `make commentary-check` tests layer, permission and model access against a stored goal, before a

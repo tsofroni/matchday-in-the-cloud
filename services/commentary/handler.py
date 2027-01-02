@@ -27,7 +27,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+# The SDK is imported here, at init, not inside the first request: the import takes seconds of
+# CPU, and a request-time import at 256 MB used up the whole 30 s timeout (Phase 6 fix).
+import anthropic
 import boto3
+from anthropic import AnthropicBedrockMantle
 from aws_lambda_powertools import Logger, Metrics
 from aws_lambda_powertools.metrics import MetricUnit
 from aws_lambda_powertools.utilities.typing import LambdaContext
@@ -133,15 +137,12 @@ class BedrockWriter:
     def __init__(self, model: str, region: str, client=None):
         self.model = model
         if client is None:
-            from anthropic import AnthropicBedrockMantle  # from the commentary layer
-
-            # One retry within 10 s each, so a slow model never outlasts the 30 s timeout.
-            client = AnthropicBedrockMantle(aws_region=region, timeout=10.0, max_retries=1)
+            # Two attempts of at most 20 s each stay inside the 60 s function timeout.
+            client = AnthropicBedrockMantle(aws_region=region, timeout=20.0, max_retries=1)
         self._client = client
 
     def write(self, facts: str) -> str:
-        import anthropic
-
+        logger.info("Asking the model", extra={"model": self.model})
         try:
             message = self._client.messages.create(
                 model=self.model,
@@ -249,7 +250,8 @@ def lambda_handler(event: dict, context: LambdaContext) -> dict:
     except Exception as error:  # never fail the goal: log, count, move on (ADR 0008)
         logger.warning("No commentary", extra={"error": repr(error)})
         metrics.add_metric(name="CommentaryFailed", unit=MetricUnit.Count, value=1)
-        return {"status": "failed"}
+        # The reason goes back to the caller too (make commentary-check); it holds no secrets.
+        return {"status": "failed", "error": repr(error)[:300]}
     if result["status"] in ("published", "stored"):
         metrics.add_metric(name="CommentaryWritten", unit=MetricUnit.Count, value=1)
     logger.info("Commentary", extra={"eventId": goal.event_id, **result})

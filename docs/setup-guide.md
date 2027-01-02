@@ -1196,13 +1196,19 @@ counted as part of "one match".
    It prints the first frames of a synthetic match: the ball's position, 11 players per team, about
    570 bytes per frame.
 
-3. **Enable Bedrock model access** (console, once):
-   1. Open **Amazon Bedrock** in **eu-central-1 (Frankfurt)** and go to **Model access** (or
-      **Model catalog**).
-   2. Find **Anthropic → Claude Haiku 5.5** and request access. Anthropic models ask for a short
-      use-case form the first time: describe it as *a hobby project that writes one sentence of
-      football commentary per goal from match data*.
-   3. Wait until the status says **Access granted** (usually a minute).
+3. **Bedrock model access** (console, once, only if asked):
+
+   Bedrock no longer has a *Model access* page to request from: serverless models that are offered in
+   the region are enabled by default. Anthropic models can still ask for a short **use-case form** the
+   first time. To get it out of the way, open **Amazon Bedrock** in **eu-central-1 (Frankfurt)** →
+   **Model catalog** → **Claude Haiku 5.5**, and open it in the **playground**. If a form appears, describe
+   the use as *a hobby project that writes one sentence of football commentary per goal from match data*.
+   If no form appears, there is nothing to do.
+
+   In Frankfurt, Claude Haiku 5.5 runs through **cross-region inference**: Bedrock serves the request in
+   an EU region (or, on the global route, any region), not necessarily in Frankfurt. That is fine for
+   public match facts and needs nothing from you; billing stays in your account and in eu-central-1.
+   Details in [ADR 0008](adr/0008-goal-commentary-bedrock.md).
 
    Without access, nothing breaks: the page shows goals without commentary, and the function counts
    `CommentaryFailed`.
@@ -1472,7 +1478,9 @@ When the series is done and you want a clean account:
 | The page never updates during a replay, but `make state` does | Check **CloudWatch → Matchday → `PublishFailed`** and the processor log for `Live message not published`. An `AccessDenied` means the processor's role lacks `appsync:EventPublish`: deploy CoreStack again |
 | The page shows the final score as soon as it opens | The state from an earlier replay is still stored: `make reset-state MATCH=3895232` before the next replay |
 | `make core-up` fails: `... Run \`make layers\` first` or a pip error while building the layer | The commentary layer is built with pip: check the internet connection and run `make layers` on its own to see the error. `python -m infra.build_layers --force` rebuilds it from scratch |
-| `make commentary-check`: `No commentary (failed)`, log shows `AccessDeniedException` or *model access* | Bedrock model access for Claude Haiku 5.5 in eu-central-1 is missing or still pending (Phase 6 Part A, step 3) |
+| `make commentary-check`: `No commentary (failed): CommentaryError('API error 403')` or *access* in the log | Model access is missing: open Claude Haiku 5.5 in the Bedrock playground in eu-central-1 and submit the use-case form if it asks (Phase 6 Part A, step 3) |
+| `make commentary-check`: `CommentaryError('API error 400')` or `404` | The endpoint rejected the model ID or route. Send me the line: the ID or endpoint must change (ADR 0008, *Where the request runs*) |
+| `make commentary-check`: `Task timed out after 30.00 seconds` | CoreStack is from before the fix (the function had 256 MB and loaded the SDK inside the request): `git pull` and `make core-up`. The function now has 1024 MB and 60 s |
 | `make commentary-check`: `Function not found: matchday-commentary` | CoreStack is older than Phase 6: Part A, step 4 |
 | No *AI commentary* lines on the page, goals are fine | Check **CloudWatch → Matchday → `CommentaryFailed`** and the log group `/aws/lambda/matchday-commentary`. The goal item may already have a commentary from an earlier run: `make reset-state` before the replay |
 | `make load-test` fails: `Stream matchday-events not found` in the step result | MatchdayStack is not deployed (Part C, step 2) |

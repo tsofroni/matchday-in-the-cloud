@@ -179,7 +179,7 @@ def test_live_failure_still_stores_it(store):
 def test_handler_never_raises_and_counts_failures(store, monkeypatch, capsys):
     monkeypatch.setattr(handler, "_deps", (store, FakeWriter(fail=True), FakeLive()))
     result = handler.lambda_handler(GOAL_EVENT, _context())
-    assert result == {"status": "failed"}
+    assert result["status"] == "failed" and "CommentaryError" in result["error"]
     emf = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
     assert emf[0]["CommentaryFailed"] == [1.0]
     assert "commentary" not in stored_item(store)

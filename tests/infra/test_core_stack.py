@@ -617,7 +617,8 @@ def test_loadgen_only_writes_the_named_stream(template):
 def test_commentary_settings_and_own_layer(template):
     props = _function(template, "matchday-commentary")
     assert props["Handler"] == "services.commentary.handler.lambda_handler"
-    assert props["Timeout"] == 30
+    # Enough CPU to load the SDK quickly; two 20 s model attempts fit in the timeout.
+    assert (props["MemorySize"], props["Timeout"]) == (1024, 60)
     variables = props["Environment"]["Variables"]
     assert variables["COMMENTARY_MODEL"] == "anthropic.claude-haiku-5-5"
     assert set(variables) >= {"TABLE_NAME", "EVENTS_HTTP_DOMAIN"}
